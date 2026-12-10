@@ -1,0 +1,115 @@
+
+plugins {
+    id 'com.android.application'
+}
+
+// Build inputs are pinned by scripts/fetch-sources.sh.
+def workspaceRoot = rootDir.parentFile
+def depsSrc = new File(workspaceRoot, 'work/deps/src')
+def engineRoots = [
+    'GTA III'  : new File(workspaceRoot, 'work/gta3'),
+    'Vice City': new File(workspaceRoot, 'work/vc'),
+    'SDL2'     : new File(depsSrc, 'sdl2'),
+    'OpenAL'   : new File(depsSrc, 'openal-soft'),
+    'mpg123'   : new File(depsSrc, 'mpg123/ports/cmake'),
+]
+engineRoots.each { name, dir ->
+    if (!dir.isDirectory()) {
+        throw new GradleException("Missing ${name} source tree at ${dir}")
+    }
+}
+
+def releaseSigning = [
+    file: providers.environmentVariable("RE3_KEYSTORE").orNull,
+    storePassword: providers.environmentVariable("RE3_STORE_PASSWORD").orNull,
+    alias: providers.environmentVariable("RE3_KEY_ALIAS").orNull,
+    keyPassword: providers.environmentVariable("RE3_KEY_PASSWORD").orNull,
+]
+def signedRelease = releaseSigning.values().every { it }
+if (!signedRelease && releaseSigning.values().any { it }) {
+    throw new GradleException("Provide all four RE3 release signing values")
+}
+
+android {
+    namespace 'com.regta3.android'
+    compileSdk 34
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        applicationId "com.regta3.android"
+        minSdk 24
+        targetSdk 34
+        versionCode (providers.gradleProperty("re3VersionCode").orElse("1").get().toInteger())
+        versionName providers.gradleProperty("re3VersionName").orElse("0.1.0").get()
+
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_shared",
+                          "-DANDROID_PLATFORM=android-24",
+                          "-DRE3_WORKSPACE=${workspaceRoot}",
+                          "-DRE3_WITH_VULKAN=${(project.findProperty('re3Vulkan') ?: 'false').toBoolean() ? 'ON' : 'OFF'}"
+                abiFilters 'arm64-v8a', 'x86_64'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // SDL dlopen()s the engine library by file path.
+            useLegacyPackaging = true
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        if (signedRelease) {
+            distribution {
+                storeFile file(releaseSigning.file)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.alias
+                keyPassword releaseSigning.keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // Local smoke builds use the debug key. Distribution builds use the supplied key.
+            signingConfig signedRelease ? signingConfigs.distribution : signingConfigs.debug
+            debuggable !signedRelease
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.documentfile:documentfile:1.0.0'
+    implementation 'com.google.android.material:material:1.12.0'
+
+}

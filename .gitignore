@@ -1,0 +1,13 @@
+/work/
+/dist/
+/.sources.*/
+.gradle/
+.cxx/
+build/
+local.properties
+__pycache__/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.idsig

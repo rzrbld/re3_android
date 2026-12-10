@@ -1,0 +1,2559 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index b605d45bc54b64e406dd4f23e0f49aaa1a8764de..4e41ce315a51e1ac4ed2d725fbb56d58e841a5ef 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1,4 +1,7 @@
+ find_package(Threads REQUIRED)
++if(NOT RE3_LIBRW_TARGET)
++    set(RE3_LIBRW_TARGET librw::librw)
++endif()
+ set(THREADS_PREFER_PTHREAD_FLAG ON)
+ 
+ file(GLOB_RECURSE ${PROJECT}_SOURCES "*.cpp" "*.h" "*.rc")
+@@ -20,12 +23,22 @@ header_directories(${PROJECT}_INCLUDES)
+ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/extras/GitSHA1.cpp.in" "${CMAKE_CURRENT_BINARY_DIR}/extras/GitSHA1.cpp" @ONLY)
+ list(APPEND ${PROJECT}_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/extras/GitSHA1.cpp")
+ 
+-add_executable(${EXECUTABLE} WIN32
+-    ${${PROJECT}_SOURCES}
+-)
++if(ANDROID)
++    # SDL's Java activity dlopen()s this library and calls SDL_main, which is
++    # what main() becomes to through SDL_main.h.
++    add_library(${EXECUTABLE} SHARED
++        ${${PROJECT}_SOURCES}
++    )
++    target_link_libraries(${EXECUTABLE} PRIVATE SDL2::SDL2main)
++    target_link_options(${EXECUTABLE} PRIVATE "-Wl,--no-undefined")
++else()
++    add_executable(${EXECUTABLE} WIN32
++        ${${PROJECT}_SOURCES}
++    )
++endif()
+ 
+ target_link_libraries(${EXECUTABLE} PRIVATE
+-    librw::librw
++    ${RE3_LIBRW_TARGET}
+     Threads::Threads
+ )
+ 
+@@ -53,6 +66,9 @@ target_compile_definitions(${EXECUTABLE} PRIVATE CMAKE_BUILD)
+ target_compile_definitions(${EXECUTABLE} PRIVATE USE_OUR_VERSIONING)
+ 
+ if(${PROJECT}_AUDIO STREQUAL "OAL")
++    if(ANDROID AND TARGET OpenAL)
++        target_link_libraries(${EXECUTABLE} PRIVATE OpenAL)
++    else()
+     find_package(OpenAL REQUIRED)
+     if(TARGET OpenAL::OpenAL)
+         target_link_libraries(${EXECUTABLE} PRIVATE OpenAL::OpenAL)
+@@ -61,6 +77,7 @@ if(${PROJECT}_AUDIO STREQUAL "OAL")
+         target_link_libraries(${EXECUTABLE} PRIVATE ${OPENAL_LIBRARY})
+         target_compile_definitions(${EXECUTABLE} PRIVATE ${OPENAL_DEFINITIONS})
+     endif()
++    endif()
+     target_compile_definitions(${EXECUTABLE} PRIVATE AUDIO_OAL)
+ elseif(${PROJECT}_AUDIO STREQUAL "MSS")
+     find_package(MilesSDK REQUIRED)
+@@ -68,10 +85,14 @@ elseif(${PROJECT}_AUDIO STREQUAL "MSS")
+     target_link_libraries(${EXECUTABLE} PRIVATE MilesSDK::MilesSDK)
+ endif()
+ 
+-find_package(mpg123 REQUIRED)
+-target_link_libraries(${EXECUTABLE} PRIVATE
+-    MPG123::libmpg123
+-)
++if(ANDROID AND TARGET libmpg123)
++    target_link_libraries(${EXECUTABLE} PRIVATE libmpg123)
++else()
++    find_package(mpg123 REQUIRED)
++    target_link_libraries(${EXECUTABLE} PRIVATE
++        MPG123::libmpg123
++    )
++endif()
+ if(${PROJECT}_WITH_OPUS)
+     find_package(opusfile REQUIRED)
+     target_link_libraries(${EXECUTABLE} PRIVATE
+diff --git a/src/audio/MusicManager.cpp b/src/audio/MusicManager.cpp
+index c97b9c245a5b17f258f154b6452eaa4422e74e63..dadf3332d4bc182aee9117a3861135aea10e843a 100644
+--- a/src/audio/MusicManager.cpp
++++ b/src/audio/MusicManager.cpp
+@@ -2,6 +2,7 @@
+ #include <time.h>
+ #include "soundlist.h"
+ #include "MusicManager.h"
++#include <SDL.h>
+ #include "AudioManager.h"
+ #include "ControllerConfig.h"
+ #include "Camera.h"
+@@ -165,7 +166,7 @@ cMusicManager::SetStartingTrackPositions(bool8 isNewGameTimer)
+ 			if (i < STREAMED_SOUND_CITY_AMBIENT && isNewGameTimer)
+ 				m_aTracks[i].m_nPosition = NewGameRadioTimers[i];
+ 			else if (i < STREAMED_SOUND_ANNOUNCE_BRIDGE_CLOSED)
+-				m_aTracks[i].m_nPosition = (pos * AudioManager.m_anRandomTable[i % 5]) % m_aTracks[i].m_nLength;
++				m_aTracks[i].m_nPosition = (pos * AudioManager.m_anRandomTable[i % 5]) % (m_aTracks[i].m_nLength ? m_aTracks[i].m_nLength : 1);
+ 			else
+ 				m_aTracks[i].m_nPosition = 0;
+ 			
+@@ -232,7 +233,7 @@ cMusicManager::SetRadioChannelByScript(uint32 station, int32 pos)
+ 		if (station <= STREAMED_SOUND_RADIO_POLICE) {
+ 			m_bRadioSetByScript = TRUE;
+ 			m_nRadioStationScript = station;
+-			m_nRadioPosition = pos == -1 ? -1 : pos % m_aTracks[station].m_nLength;
++			m_nRadioPosition = pos == -1 ? -1 : pos % (m_aTracks[station].m_nLength ? m_aTracks[station].m_nLength : 1);
+ 		}
+ 	}
+ }
+@@ -1192,7 +1193,7 @@ cMusicManager::GetTrackStartPos(uint32 track)
+ 	else
+ 		m_aTracks[track].m_nLastPosCheckTimer = CTimer::GetTimeInMillisecondsPauseMode();
+ 
+-	if (pos > m_aTracks[track].m_nLength)
++	if (m_aTracks[track].m_nLength > 0 && pos > m_aTracks[track].m_nLength)
+ 		pos %= m_aTracks[track].m_nLength;
+ 	return pos;
+ }
+diff --git a/src/audio/oal/stream.cpp b/src/audio/oal/stream.cpp
+index 3789573e68be92361ff4eb4a190c1d7da2042552..e2feb82f98ab8a6c3e6913f5adb0b39134c533fa 100644
+--- a/src/audio/oal/stream.cpp
++++ b/src/audio/oal/stream.cpp
+@@ -28,6 +28,27 @@
+ #include <thread>
+ #include <mutex>
+ #include <condition_variable>
++#ifndef _WIN32
++FILE *_fcaseopen(char const *filename, char const *mode);
++#endif
++
++// Stream names come from Windows-style tables; resolve them through the
++// case-insensitive opener so streamed audio works on POSIX filesystems.
++static FILE*
++psOpenStream(const char *path, const char *mode)
++{
++	char fixed[1024];
++	size_t i;
++	for(i = 0; path[i] && i < sizeof(fixed)-1; i++)
++		fixed[i] = path[i] == '\\' ? '/' : path[i];
++	fixed[i] = '\0';
++#ifdef _WIN32
++	return fopen(fixed, mode);
++#else
++	return _fcaseopen(fixed, mode);
++#endif
++}
++
+ #include "MusicManager.h"
+ #include "stream.h"
+ 
+@@ -215,6 +236,7 @@ class CWavFile : public IDecoder
+ 
+ 	// ADPCM things
+ 	uint8            *m_pAdpcmBuffer;
++	uint8            *m_pPcm8Buffer; // 8-bit PCM radio files are expanded to 16-bit on read
+ 	int16           **m_ppPcmBuffers;
+ 	CImaADPCMDecoder *m_pAdpcmDecoders;
+ 
+@@ -225,6 +247,8 @@ class CWavFile : public IDecoder
+ 			m_pFile = nil;
+ 		}
+ 		delete[] m_pAdpcmBuffer;
++		delete[] m_pPcm8Buffer;
++		m_pPcm8Buffer = nil;
+ 		delete[] m_ppPcmBuffers;
+ 		delete[] m_pAdpcmDecoders;
+ 	}
+@@ -239,9 +263,9 @@ class CWavFile : public IDecoder
+ 	}
+ 
+ public:
+-	CWavFile(const char* path) : m_bIsOpen(false), m_DataStartOffset(0), m_nSampleCount(0), m_nSamplesPerBlock(0), m_pAdpcmBuffer(nil), m_ppPcmBuffers(nil), m_pAdpcmDecoders(nil)
++	CWavFile(const char* path) : m_bIsOpen(false), m_DataStartOffset(0), m_nSampleCount(0), m_nSamplesPerBlock(0), m_pAdpcmBuffer(nil), m_pPcm8Buffer(nil), m_ppPcmBuffers(nil), m_pAdpcmDecoders(nil)
+ 	{
+-		m_pFile = fopen(path, "rb");
++		m_pFile = psOpenStream(path, "rb");
+ 		if (!m_pFile) return;
+ 
+ #define CLOSE_ON_ERROR(op)\
+@@ -278,9 +302,11 @@ public:
+ 			break;
+ 		case WAVEFMT_PCM:
+ 			m_nSamplesPerBlock = 1;
+-			if (m_FormatHeader.BitsPerSample != 16)
++			if (m_FormatHeader.BitsPerSample == 8)
++				m_pPcm8Buffer = new uint8[GetBufferSize() / 2];
++			else if (m_FormatHeader.BitsPerSample != 16)
+ 			{
+-				debug("Unsupported PCM (%d bits), only signed 16-bit is supported (%s)\n", m_FormatHeader.BitsPerSample, path);
++				debug("Unsupported PCM (%d bits), only 8-bit and signed 16-bit are supported (%s)\n", m_FormatHeader.BitsPerSample, path);
+ 				Close();
+ 				return;
+ 			}
+@@ -363,7 +389,15 @@ public:
+ 		if (m_FormatHeader.AudioFormat == WAVEFMT_PCM)
+ 		{
+ 			// just read the file and sort the samples
+-			uint32 size = fread(buffer, 1, GetBufferSize(), m_pFile);
++			uint32 size;
++			if (m_pPcm8Buffer) {
++				// unsigned 8-bit samples become signed 16-bit
++				size = fread(m_pPcm8Buffer, 1, GetBufferSize() / 2, m_pFile) * 2;
++				int16 *out = (int16*)buffer;
++				for (uint32 i = 0; i < size / 2; i++)
++					out[i] = (int16)((int)m_pPcm8Buffer[i] - 128) << 8;
++			} else
++				size = fread(buffer, 1, GetBufferSize(), m_pFile);
+ 			if (m_FormatHeader.NumChannels == 2)
+ 				SortStereoBuffer.SortStereo(buffer, size);
+ 			return size;
+@@ -671,7 +705,7 @@ public:
+ 		int channels = 0;
+ 		int encoding = 0;
+ 
+-		FILE *f = fopen(m_pPath, "rb");
++		FILE *f = psOpenStream(m_pPath, "rb");
+ 
+ 		m_bOpened = f && mpg123_replace_reader_handle(m_pMH, r_read, r_seek, r_close) == MPG123_OK
+ 			&& mpg123_open_handle(m_pMH, f) == MPG123_OK && mpg123_getformat(m_pMH, &rate, &channels, &encoding) == MPG123_OK;
+@@ -790,7 +824,7 @@ public:
+ 	CVbFile(const char* path, uint32 nSampleRate = 32000, uint8 nChannels = 2) : m_nSampleRate(nSampleRate), m_nChannels(nChannels), m_pVagDecoders(nil), m_ppVagBuffers(nil), m_ppPcmBuffers(nil),
+ 		m_FileSize(0), m_nNumberOfBlocks(0), m_bBlockRead(false), m_LineInBlock(0), m_CurrentBlock(0)
+ 	{
+-		m_pFile = fopen(path, "rb");
++		m_pFile = psOpenStream(path, "rb");
+ 		if (!m_pFile) return;
+ 
+ 		fseek(m_pFile, 0, SEEK_END);
+diff --git a/src/audio/sampman_oal.cpp b/src/audio/sampman_oal.cpp
+index 9cf308324d776c21550fae8b9dc7688a6786eaa1..920b4022e884df39d2b2f34a26d1e72c8e0ddb4e 100644
+--- a/src/audio/sampman_oal.cpp
++++ b/src/audio/sampman_oal.cpp
+@@ -43,6 +43,7 @@
+ #endif
+ #include "oal/stream.h"
+ 
++#include <SDL.h>
+ #include "AudioManager.h"
+ #include "MusicManager.h"
+ #include "Frontend.h"
+@@ -918,6 +919,14 @@ cSampleManager::Initialise(void)
+ 		debug("Loadind audio cache (If game crashes around here, then your cache is corrupted, remove audio/sound.cache)\n");
+ 		fread(nStreamLength, sizeof(uint32), TOTAL_STREAMED_SOUNDS, cacheFile);
+ 		fclose(cacheFile);
++		// A cache from another build can hold zero lengths; recompute instead.
++		for ( int32 i = 0; i < TOTAL_STREAMED_SOUNDS; i++ )
++			if ( nStreamLength[i] == 0 ) {
++				debug("Ignoring audio cache with zero lengths\n");
++				for ( int32 j = 0; j < TOTAL_STREAMED_SOUNDS; j++ )
++					nStreamLength[j] = 0;
++				break;
++			}
+ 	} else
+ 	{
+ 		debug("Cannot load audio cache\n");
+@@ -925,6 +934,8 @@ cSampleManager::Initialise(void)
+ 
+ 		for ( int32 i = 0; i < TOTAL_STREAMED_SOUNDS; i++ )
+ 		{	
++			if ( nStreamLength[i] != 0 )
++				continue;
+ 			if ( aStream[0] && (
+ #ifdef PS2_AUDIO_PATHS
+ 				aStream[0]->Open(PS2StreamedNameTable[i], IsThisTrackAt16KHz(i) ? 16000 : 32000) || 
+@@ -935,8 +946,12 @@ cSampleManager::Initialise(void)
+ 				aStream[0]->Close();
+ 				
+ 				nStreamLength[i] = tatalms;
+-			} else
++			} else {
+ 				USERERROR("Can't open '%s'\n", StreamedNameTable[i]);
++#ifdef __ANDROID__
++				SDL_Log("re3 audio: can't open '%s'", StreamedNameTable[i]);
++#endif
++			}
+ 		}
+ #ifdef AUDIO_CACHE
+ 		cacheFile = fcaseopen("audio\\sound.cache", "wb");
+diff --git a/src/core/CdStream.cpp b/src/core/CdStream.cpp
+index 977f16c241a2fed0930a0ffef5fa9c31443eb5bb..fec0fb1322e51516dd8c358d69243445de7acec2 100644
+--- a/src/core/CdStream.cpp
++++ b/src/core/CdStream.cpp
+@@ -322,6 +322,9 @@ CdStreamSync(int32 channel)
+ 			pChannel->bLocked = true;
+ 
+ 			ASSERT( pChannel->pDoneSemaphore != nil );
++#ifdef __ANDROID__
++			clock_gettime(CLOCK_MONOTONIC, &ts0);
++#endif
+ 
+ 			// Deadlock fix 1
+ #ifdef FIX_BUGS
+@@ -336,7 +339,13 @@ CdStreamSync(int32 channel)
+ 		}
+ 
+ 		pChannel->bReading = false;
+-		
++#ifdef __ANDROID__
++		if ( ts0.tv_sec || ts0.tv_nsec ) {
++			clock_gettime(CLOCK_MONOTONIC, &ts1);
++			gCdSyncCount++;
++			gCdSyncNanos += (ts1.tv_sec - ts0.tv_sec) * 1000000000ull + (ts1.tv_nsec - ts0.tv_nsec);
++		}
++#endif
+ 		return pChannel->nStatus;
+ 	}
+ 	
+diff --git a/src/core/CdStreamPosix.cpp b/src/core/CdStreamPosix.cpp
+index bc9129eb5ad70fad62804d385f5a405d305c8065..1420304ce5ae70aa30151981dc82eaf41181df81 100644
+--- a/src/core/CdStreamPosix.cpp
++++ b/src/core/CdStreamPosix.cpp
+@@ -14,6 +14,8 @@
+ #include <sys/resource.h>
+ #include <stdarg.h>
+ #include <limits.h>
++#include <condition_variable>
++#include <mutex>
+ 
+ #ifdef __linux__
+ #include <sys/syscall.h>
+@@ -30,6 +32,7 @@
+ bool flushStream[MAX_CDCHANNELS];
+ #endif
+ 
++#ifdef ONE_THREAD_PER_CHANNEL
+ #ifdef USE_UNNAMED_SEM
+ 
+ #define RE3_SEM_OPEN(name, ...) re3_sem_open()
+@@ -80,6 +83,7 @@ re3_sem_close(sem_t* sem, const char* format, ...)
+ 	sem_unlink(semName);
+ }
+ 
++#endif
+ #endif
+ 
+ struct CdReadInfo
+@@ -87,31 +91,39 @@ struct CdReadInfo
+ 	uint32 nSectorOffset;
+ 	uint32 nSectorsToRead;
+ 	void *pBuffer;
+-	bool bLocked;
+ 	bool bReading;
+ 	int32 nStatus;
+ #ifdef ONE_THREAD_PER_CHANNEL
++	bool bLocked;
+ 	int8 nThreadStatus; // 0: created 1:priority set up 2:abort now
+ 	pthread_t pChannelThread;
+ 	sem_t *pStartSemaphore;
++	sem_t *pDoneSemaphore;
++#else
++	bool bCancelled;
+ #endif
+-	sem_t *pDoneSemaphore; // used for CdStreamSync
+ 	int32 hFile;
+ };
+ 
+ char gCdImageNames[MAX_CDIMAGES+1][64];
+ int32 gNumImages;
+ int32 gNumChannels;
++#ifdef __ANDROID__
++// Streaming statistics for the per-second performance log (see psPerfTick).
++uint64 gCdReadCount, gCdReadBytes, gCdReadNanos, gCdSyncCount, gCdSyncNanos;
++#endif
++
+ 
+ int32 gImgFiles[MAX_CDIMAGES]; // -1: error 0:unused otherwise: fd
+ char *gImgNames[MAX_CDIMAGES];
+ 
+ #ifndef ONE_THREAD_PER_CHANNEL
+ pthread_t _gCdStreamThread;
+-sem_t *gCdStreamSema; // released when we have new thing to read(so channel is set)
+-int8 gCdStreamThreadStatus; // 0: created 1:priority set up 2:abort now
+ Queue gChannelRequestQ;
+-bool _gbCdStreamOverlapped;
++static std::mutex gCdStreamMutex;
++static std::condition_variable gCdStreamWork;
++static std::condition_variable gCdStreamDone;
++static bool gCdStreamStopping;
+ #endif
+ 
+ CdReadInfo *gpReadInfo;
+@@ -132,16 +144,14 @@ CdStreamInitThread(void)
+ 	gChannelRequestQ.tail = 0;
+ 	gChannelRequestQ.size = gNumChannels + 1;
+ 	ASSERT(gChannelRequestQ.items != nil );
+-	gCdStreamSema = RE3_SEM_OPEN("/semaphore_cd_stream");
+-
+-
+-	if (gCdStreamSema == SEM_FAILED) {
+-		CDTRACE("failed to create stream semaphore");
+-		ASSERT(0);
+-		return;
++	gCdStreamStopping = false;
++	debug("Using one streaming thread for all channels\n");
++	status = pthread_create(&_gCdStreamThread, NULL, CdStreamThread, nil);
++	if (status != 0) {
++		CDTRACE("failed to create sync thread: %d", status);
++		abort();
+ 	}
+-#endif
+-
++#else
+ 	if ( gNumChannels > 0 )
+ 	{
+ 		for ( int32 i = 0; i < gNumChannels; i++ )
+@@ -155,7 +165,6 @@ CdStreamInitThread(void)
+ 				return;
+ 			}
+ 
+-#ifdef ONE_THREAD_PER_CHANNEL
+ 			gpReadInfo[i].pStartSemaphore = RE3_SEM_OPEN("/semaphore_start%d", i);
+ 
+ 			if (gpReadInfo[i].pStartSemaphore == SEM_FAILED)
+@@ -175,22 +184,8 @@ CdStreamInitThread(void)
+ 				ASSERT(0);
+ 				return;
+ 			}
+-#endif
+ 		}
+ 	}
+-
+-#ifndef ONE_THREAD_PER_CHANNEL
+-	debug("Using one streaming thread for all channels\n");
+-	gCdStreamThreadStatus = 0;
+-	status = pthread_create(&_gCdStreamThread, NULL, CdStreamThread, nil);
+-
+-	if (status == -1)
+-	{
+-		CDTRACE("failed to create sync thread");
+-		ASSERT(0);
+-		return;
+-	}
+-#else
+ 	debug("Using separate streaming threads for each channel\n");
+ #endif
+ }
+@@ -206,9 +201,11 @@ CdStreamInit(int32 numChannels)
+ 		ASSERT(0);
+ 		return;
+ 	}
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__ANDROID__)
+ 	_gdwCdStreamFlags = O_RDONLY | O_NOATIME;
+ #else
++	// O_NOATIME requires owning the file; on Android shared storage the app
++	// never does, and the kernel rejects the open with EPERM.
+ 	_gdwCdStreamFlags = O_RDONLY;
+ #endif
+ 	// People say it's slower
+@@ -270,8 +267,11 @@ CdStreamShutdown(void)
+ {
+     // Destroying semaphores and free(gpReadInfo) will be done at threads
+ #ifndef ONE_THREAD_PER_CHANNEL
+-	gCdStreamThreadStatus = 2;
+-	sem_post(gCdStreamSema);
++	{
++		std::lock_guard<std::mutex> lock(gCdStreamMutex);
++		gCdStreamStopping = true;
++	}
++	gCdStreamWork.notify_one();
+ 	pthread_join(_gCdStreamThread, nil);
+ #else
+ 	for ( int32 i = 0; i < gNumChannels; i++ ) {
+@@ -298,12 +298,21 @@ CdStreamRead(int32 channel, void *buffer, uint32 offset, uint32 size)
+ 	CdReadInfo *pChannel = &gpReadInfo[channel];
+ 	ASSERT( pChannel != nil );
+ 
++#ifndef ONE_THREAD_PER_CHANNEL
++	std::unique_lock<std::mutex> lock(gCdStreamMutex);
++#endif
+ 	if ( pChannel->nSectorsToRead != 0 || pChannel->bReading ) {
+ 		if (pChannel->hFile == hImage - 1 && pChannel->nSectorOffset == _GET_OFFSET(offset) && pChannel->nSectorsToRead >= size)
+ 			return STREAM_SUCCESS;
+ #ifdef FLUSHABLE_STREAMING
+ 		flushStream[channel] = 1;
++#ifndef ONE_THREAD_PER_CHANNEL
++		lock.unlock();
++#endif
+ 		CdStreamSync(channel);
++#ifndef ONE_THREAD_PER_CHANNEL
++		lock.lock();
++#endif
+ #else
+ 		return STREAM_NONE;
+ #endif
+@@ -314,13 +323,15 @@ CdStreamRead(int32 channel, void *buffer, uint32 offset, uint32 size)
+ 	pChannel->nSectorOffset = _GET_OFFSET(offset);
+ 	pChannel->nSectorsToRead = size;
+ 	pChannel->pBuffer = buffer;
+-	pChannel->bLocked = 0;
+ 
+ #ifndef ONE_THREAD_PER_CHANNEL
+-	AddToQueue(&gChannelRequestQ, channel);
+-	if ( sem_post(gCdStreamSema) != 0 )
+-		printf("Signal Sema Error\n");
++	pChannel->bCancelled = false;
++	if (size != 0) {
++		AddToQueue(&gChannelRequestQ, channel);
++		gCdStreamWork.notify_one();
++	}
+ #else
++	pChannel->bLocked = 0;
+ 	if ( sem_post(pChannel->pStartSemaphore) != 0 )
+ 		printf("Signal Sema Error\n");
+ #endif
+@@ -339,7 +350,8 @@ CdStreamGetStatus(int32 channel)
+ 	if (pChannel->nThreadStatus == 2)
+ 		return STREAM_NONE;
+ #else
+-	if (gCdStreamThreadStatus == 2)
++	std::lock_guard<std::mutex> lock(gCdStreamMutex);
++	if (gCdStreamStopping)
+ 		return STREAM_NONE;
+ #endif
+ 
+@@ -374,18 +386,28 @@ CdStreamSync(int32 channel)
+ 	CdReadInfo *pChannel = &gpReadInfo[channel];
+ 	ASSERT( pChannel != nil );
+ 
++#ifndef ONE_THREAD_PER_CHANNEL
++	std::unique_lock<std::mutex> lock(gCdStreamMutex);
++#ifdef FLUSHABLE_STREAMING
++	if (flushStream[channel]) {
++		// Keep the request pending until the worker removes it from the queue.
++		pChannel->bCancelled = true;
++		if (pChannel->bReading)
++			pthread_kill(_gCdStreamThread, SIGUSR1);
++		gCdStreamDone.wait(lock, [pChannel] { return pChannel->nSectorsToRead == 0; });
++		flushStream[channel] = false;
++		return STREAM_NONE;
++	}
++#endif
++	gCdStreamDone.wait(lock, [pChannel] { return pChannel->nSectorsToRead == 0; });
++	return pChannel->nStatus;
++#else
+ #ifdef FLUSHABLE_STREAMING
+ 	if (flushStream[channel]) {
+ 		pChannel->nSectorsToRead = 0;
+-#ifdef ONE_THREAD_PER_CHANNEL
+ 		pthread_kill(pChannel->pChannelThread, SIGUSR1);
+ 		if (pChannel->bReading) {
+ 			pChannel->bLocked = true;
+-#else
+-		if (pChannel->bReading) {
+-			pChannel->bLocked = true;
+-			pthread_kill(_gCdStreamThread, SIGUSR1);
+-#endif
+ 			while (pChannel->bLocked)
+ 				sem_wait(pChannel->pDoneSemaphore);
+ 		}
+@@ -407,6 +429,7 @@ CdStreamSync(int32 channel)
+ 	pChannel->bReading = false;
+ 
+ 	return pChannel->nStatus;
++#endif
+ }
+ 
+ void
+@@ -451,19 +474,32 @@ void *CdStreamThread(void *param)
+ 	debug("Created cdstream thread\n");
+ 
+ #ifndef ONE_THREAD_PER_CHANNEL
+-	while (gCdStreamThreadStatus != 2) {
+-		sem_wait(gCdStreamSema);
+-
++#ifdef __linux__
++	pid_t tid = syscall(SYS_gettid);
++	setpriority(PRIO_PROCESS, tid, getpriority(PRIO_PROCESS, getpid()) + 1);
++#endif
++	std::unique_lock<std::mutex> lock(gCdStreamMutex);
++	for (;;) {
++		gCdStreamWork.wait(lock, [] {
++			return gCdStreamStopping || GetFirstInQueue(&gChannelRequestQ) != -1;
++		});
++		if (gCdStreamStopping)
++			break;
+ 		int32 channel = GetFirstInQueue(&gChannelRequestQ);
+-		
+-		// spurious wakeup
+-		if (channel == -1)
++		RemoveFirstInQueue(&gChannelRequestQ);
++		CdReadInfo *pChannel = &gpReadInfo[channel];
++		if (pChannel->bCancelled) {
++			pChannel->nStatus = STREAM_WAITING;
++			pChannel->nSectorsToRead = 0;
++			gCdStreamDone.notify_all();
+ 			continue;
++		}
++		pChannel->bReading = true;
++		lock.unlock();
+ #else
+ 	int channel = *((int*)param);
+ 	while (gpReadInfo[channel].nThreadStatus != 2){
+ 		sem_wait(gpReadInfo[channel].pStartSemaphore);
+-#endif
+ 
+ 		CdReadInfo *pChannel = &gpReadInfo[channel];
+ 		ASSERT( pChannel != nil );
+@@ -476,36 +512,44 @@ void *CdStreamThread(void *param)
+ 
+ 		// Not standard POSIX :shrug:
+ #ifdef __linux__
+-#ifdef ONE_THREAD_PER_CHANNEL
+ 		if (gpReadInfo[channel].nThreadStatus == 0){
+ 			gpReadInfo[channel].nThreadStatus = 1;
+-#else
+-		if (gCdStreamThreadStatus == 0){
+-			gCdStreamThreadStatus = 1;
+-#endif
+ 			pid_t tid = syscall(SYS_gettid);
+ 			int ret = setpriority(PRIO_PROCESS, tid, getpriority(PRIO_PROCESS, getpid()) + 1);
+ 		}
+ #endif
++#endif
++		int32 readStatus = STREAM_NONE;
+ 		if ( pChannel->nStatus == STREAM_NONE )
+ 		{
+ 			ASSERT(pChannel->hFile >= 0);
+ 			ASSERT(pChannel->pBuffer != nil );
+ 
+ 			lseek(pChannel->hFile, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
++#ifdef __ANDROID__
++			struct timespec ts0, ts1;
++			clock_gettime(CLOCK_MONOTONIC, &ts0);
++#endif
+ 			if (read(pChannel->hFile, pChannel->pBuffer, pChannel->nSectorsToRead * CDSTREAM_SECTOR_SIZE) == -1) {
+-				// pChannel->nSectorsToRead == 0 at this point means we wanted to flush channel
+-				// STREAM_WAITING is a little hack to make CStreaming not process this data
+-				pChannel->nStatus = pChannel->nSectorsToRead == 0 ? STREAM_WAITING : STREAM_ERROR;
++				readStatus = STREAM_ERROR;
+ 			} else {
+-				pChannel->nStatus = STREAM_NONE;
++#ifdef __ANDROID__
++				clock_gettime(CLOCK_MONOTONIC, &ts1);
++				gCdReadCount++;
++				gCdReadBytes += pChannel->nSectorsToRead * CDSTREAM_SECTOR_SIZE;
++				gCdReadNanos += (ts1.tv_sec - ts0.tv_sec) * 1000000000ull + (ts1.tv_nsec - ts0.tv_nsec);
++#endif
+ 			}
+ 		}
+ 
+ #ifndef ONE_THREAD_PER_CHANNEL
+-		RemoveFirstInQueue(&gChannelRequestQ);
+-#endif
+-
++		lock.lock();
++		pChannel->nStatus = readStatus == STREAM_ERROR && pChannel->bCancelled ? STREAM_WAITING : readStatus;
++		pChannel->bReading = false;
++		pChannel->nSectorsToRead = 0;
++		gCdStreamDone.notify_all();
++#else
++		pChannel->nStatus = readStatus == STREAM_ERROR && pChannel->nSectorsToRead == 0 ? STREAM_WAITING : readStatus;
+ 		pChannel->nSectorsToRead = 0;
+ 		if ( pChannel->bLocked )
+ 		{
+@@ -513,14 +557,10 @@ void *CdStreamThread(void *param)
+ 			sem_post(pChannel->pDoneSemaphore);
+ 		}
+ 		pChannel->bReading = false;
++#endif
+ 	}
+-	char semName[20];
++
+ #ifndef ONE_THREAD_PER_CHANNEL
+-	for ( int32 i = 0; i < gNumChannels; i++ )
+-	{
+-		RE3_SEM_CLOSE(gpReadInfo[i].pDoneSemaphore, "/semaphore_done%d", i);
+-	}
+-	RE3_SEM_CLOSE(gCdStreamSema, "/semaphore_cd_stream");
+ 	free(gChannelRequestQ.items);
+ #else
+ 	RE3_SEM_CLOSE(gpReadInfo[channel].pStartSemaphore, "/semaphore_start%d", channel);
+@@ -540,6 +580,9 @@ CdStreamAddImage(char const *path)
+ 	ASSERT(gNumImages < MAX_CDIMAGES);
+ 
+ 	gImgFiles[gNumImages] = open(path, _gdwCdStreamFlags);
++	// O_NOATIME is refused for files we do not own; retry without it.
++	if(gImgFiles[gNumImages] < 0 && errno == EPERM && (_gdwCdStreamFlags & O_NOATIME))
++		gImgFiles[gNumImages] = open(path, _gdwCdStreamFlags & ~O_NOATIME);
+ 
+ 	// Fix case sensitivity and backslashes.
+ 	if (gImgFiles[gNumImages] == -1) {
+@@ -547,6 +590,8 @@ CdStreamAddImage(char const *path)
+ 		if (real)
+ 		{
+ 			gImgFiles[gNumImages] = open(real, _gdwCdStreamFlags);
++			if(gImgFiles[gNumImages] < 0 && errno == EPERM && (_gdwCdStreamFlags & O_NOATIME))
++				gImgFiles[gNumImages] = open(real, _gdwCdStreamFlags & ~O_NOATIME);
+ 			free(real);
+ 		}
+ 	}
+diff --git a/src/core/ControllerConfig.cpp b/src/core/ControllerConfig.cpp
+index f3bc0898268a7c0b0edb2bb2184e06e2baa4d9b5..29c54b4545820f8fad9ab0792fe63f64283cf2a1 100644
+--- a/src/core/ControllerConfig.cpp
++++ b/src/core/ControllerConfig.cpp
+@@ -49,7 +49,7 @@ void CControllerConfigManager::MakeControllerActionsBlank()
+ 	}
+ }
+ 
+-#ifdef RW_GL3
++#if defined(RW_GL3) || defined(RW_VULKAN)
+ int MapIdToButtonId(int mapId) {
+ 	switch (mapId) {
+ #ifdef LIBRW_SDL2
+@@ -161,7 +161,7 @@ int32 CControllerConfigManager::GetJoyButtonJustDown()
+ 		if (m_NewState.rgbButtons[i] & 0x80 && !(m_OldState.rgbButtons[i] & 0x80))
+ 			return i + 1;
+ 	}
+-#elif defined RW_GL3
++#elif defined(RW_GL3) || defined(RW_VULKAN)
+ 	if (m_NewState.isGamepad) {
+ 		for (int32 i = 0; i < MAX_BUTTONS; i++) {
+ 			if (m_NewState.mappedButtons[i] && !(m_OldState.mappedButtons[i]))
+@@ -2866,7 +2866,7 @@ void CControllerConfigManager::UpdateJoyButtonState(int32 padnumber)
+ 		else
+ 			m_aButtonStates[i] = false;
+ 	}
+-#elif defined RW_GL3
++#elif defined(RW_GL3) || defined(RW_VULKAN)
+ 	if (m_NewState.isGamepad) {
+ 		for (int32 i = 0; i < MAX_BUTTONS; i++) {
+ #ifdef LIBRW_SDL2
+diff --git a/src/core/ControllerConfig.h b/src/core/ControllerConfig.h
+index c84f7f70e292c7eab9764bb5e6adf0bb4d727d92..bd4394d3325422df1354c9df8977825742c072eb 100644
+--- a/src/core/ControllerConfig.h
++++ b/src/core/ControllerConfig.h
+@@ -106,7 +106,7 @@ class CControllerState;
+ 
+ #define ACTIONNAME_LENGTH 40
+ 
+-#ifdef RW_GL3
++#if defined(RW_GL3) || defined(RW_VULKAN)
+ struct JoyState {
+ 	int8 id;
+ 	bool isGamepad;
+@@ -132,7 +132,7 @@ public:
+ 	};
+ 
+ 	bool                  m_bFirstCapture;
+-#if defined RW_GL3
++#if defined(RW_GL3) || defined(RW_VULKAN)
+ 	JoyState              m_OldState, m_NewState;
+ #else
+ 	DIJOYSTATE2           m_OldState, m_NewState;
+@@ -222,7 +222,7 @@ public:
+ 	void  ResetSettingOrder                   (e_ControllerAction action);
+ };
+ 
+-#ifndef RW_GL3
++#if !defined(RW_GL3) && !defined(RW_VULKAN)
+ VALIDATE_SIZE(CControllerConfigManager, 0x143C);
+ #endif
+ 
+diff --git a/src/core/Debug.cpp b/src/core/Debug.cpp
+index e319388cc7387a2a327d646fac38038d57098650..b28f7812ce87254271f7c10865ffc1a3d7fffa5d 100644
+--- a/src/core/Debug.cpp
++++ b/src/core/Debug.cpp
+@@ -42,6 +42,32 @@ void
+ CDebug::DebugDisplayTextBuffer()
+ {
+ #ifndef MASTER
++#ifdef __ANDROID__
++	{
++		extern bool gbAndroidShowFPS;
++		if (gbAndroidShowFPS) {
++			extern float gAndroidFps;
++			char fpsLine[32];
++			sprintf(fpsLine, "FPS: %.0f", gAndroidFps);
++			AsciiToUnicode(fpsLine, gUString);
++			CFont::SetPropOn();
++			CFont::SetBackgroundOff();
++			CFont::SetScale(1.0f, 1.0f);
++			CFont::SetCentreOff();
++			CFont::SetRightJustifyOff();
++			CFont::SetJustifyOn();
++			CFont::SetRightJustifyWrap(0.0f);
++			CFont::SetBackGroundOnlyTextOff();
++			CFont::SetFontStyle(FONT_BANK);
++			CFont::SetColor(CRGBA(0, 0, 0, 255));
++			CFont::PrintString(DEBUG_X_POS, DEBUG_Y_POS - 1, gUString);
++			CFont::SetColor(CRGBA(128, 255, 128, 255));
++			CFont::PrintString(DEBUG_X_POS + 1, DEBUG_Y_POS, gUString);
++			if (!gbDebugStuffInRelease)
++				CFont::DrawFonts();
++		}
++	}
++#endif
+ 	if (gbDebugStuffInRelease)
+ 	{
+ 		int32 i = 0;
+diff --git a/src/core/Frontend.cpp b/src/core/Frontend.cpp
+index 0c23a30d21b31220a6065046c41fce2454990d44..82725ce57c8d91ab7ac3645b8973279cfb28b963 100644
+--- a/src/core/Frontend.cpp
++++ b/src/core/Frontend.cpp
+@@ -633,7 +633,7 @@ CMenuManager::CentreMousePointer()
+ 		Point.y = SCREEN_HEIGHT / 2;
+ 		ClientToScreen(PSGLOBAL(window), &Point);
+ 		SetCursorPos(Point.x, Point.y);
+-#elif defined RW_GL3
++#elif defined(RW_GL3) || defined(RW_VULKAN)
+ #ifdef LIBRW_SDL2
+ 		SDL_WarpMouseInWindow(PSGLOBAL(window), SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
+ #else
+@@ -4943,7 +4943,7 @@ CMenuManager::ProcessUserInput(uint8 goDown, uint8 goUp, uint8 optionSelected, u
+ 					ControlsManager.MakeControllerActionsBlank();
+ 					ControlsManager.InitDefaultControlConfiguration();
+ 					ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
+-#if !defined RW_GL3
++#if !defined(RW_GL3) && !defined(RW_VULKAN)
+ 					if (AllValidWinJoys.m_aJoys[JOYSTICK1].m_bInitialised) {
+ 						DIDEVCAPS devCaps;
+ 						devCaps.dwSize = sizeof(DIDEVCAPS);
+diff --git a/src/core/MenuScreens.cpp b/src/core/MenuScreens.cpp
+index 295038d90f917b375a656ea1183cda40877b5d42..907c033f01fd8aa6d49509d5862ac9ffa7df4d63 100644
+--- a/src/core/MenuScreens.cpp
++++ b/src/core/MenuScreens.cpp
+@@ -66,7 +66,11 @@ CMenuScreen aScreens[] = {
+ 		MENUACTION_LEGENDS,		"MAP_LEG", SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS, 40, 202 + Y_OFFSET, MENUALIGN_LEFT,
+ 		MENUACTION_RADARMODE,	"FED_RDR", SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS, 40, 228 + Y_OFFSET, MENUALIGN_LEFT,
+ 		MENUACTION_HUD,			"FED_HUD", SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS, 40, 253 + Y_OFFSET, MENUALIGN_LEFT,
++#ifndef __ANDROID__
++		// The surface is always the full display on Android; switching modes
++		// would have to recreate the single SDL window and its GL context.
+ 		MENUACTION_SCREENRES,	"FED_RES", SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS, 40, 278 + Y_OFFSET, MENUALIGN_LEFT,
++#endif
+ 		MENUACTION_RESTOREDEF,	"FET_DEF", SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS, 320, 303 + Y_OFFSET, MENUALIGN_CENTER,
+ 		MENUACTION_GOBACK,		"FEDS_TB", SAVESLOT_NONE, MENUPAGE_NONE, 320, 328 + Y_OFFSET, MENUALIGN_CENTER,
+ 	},
+diff --git a/src/core/Radar.cpp b/src/core/Radar.cpp
+index 4e15559d6694f6a4888b6bf1392be5bb9959ce0e..8319496baccfc5efeb05731a3b2bf0b0263cae5a 100644
+--- a/src/core/Radar.cpp
++++ b/src/core/Radar.cpp
+@@ -18,6 +18,9 @@
+ #include "World.h"
+ #include "SaveBuf.h"
+ #include "Streaming.h"
++#ifdef __ANDROID__
++#include "SecondaryMap.h"
++#endif
+ #include "SpecialFX.h"
+ #include "Font.h"
+ #include "SaveBuf.h"
+@@ -671,6 +674,80 @@ void CRadar::DrawBlips()
+ 	}
+ }
+ 
++#ifdef __ANDROID__
++void CRadar::PublishSecondaryMap()
++{
++	if (!SecondaryMap::shouldPublish())
++		return;
++
++	const auto waypoint = SecondaryMap::takeWaypointRequest();
++	SecondaryMap::Snapshot snapshot{};
++	snapshot.waypointIndex = -1;
++	CEntity *player = FindPlayerPed() ? FindPlayerEntity() : nil;
++	if (!player) {
++		snapshot.count = -1;
++		SecondaryMap::publish(snapshot);
++		return;
++	}
++
++#ifdef MAP_ENHANCEMENTS
++	if (waypoint.action == SecondaryMap::WaypointAction::Clear) {
++		ClearTargetMarker();
++	} else if (waypoint.action == SecondaryMap::WaypointAction::Place &&
++	           waypoint.x >= RADAR_MIN_X && waypoint.x <= RADAR_MAX_X &&
++	           waypoint.y >= RADAR_MIN_Y && waypoint.y <= RADAR_MAX_Y) {
++		SetTargetMarker(waypoint.x, waypoint.y);
++	}
++#endif
++
++	const CVector &position = player->GetPosition();
++	const CVector &forward = player->GetForward();
++	snapshot.x = position.x;
++	snapshot.y = position.y;
++	snapshot.heading = atan2f(forward.x, forward.y);
++
++	static_assert(NUMRADARBLIPS <= SecondaryMap::MaxMarkers, "Secondary map marker capacity");
++	for (const sRadarTrace &blip : ms_RadarTrace) {
++		if (!blip.m_bInUse || (blip.m_eBlipDisplay != BLIP_DISPLAY_BOTH &&
++		                     blip.m_eBlipDisplay != BLIP_DISPLAY_BLIP_ONLY))
++			continue;
++		if (blip.m_eBlipType == BLIP_CONTACT_POINT && CTheScripts::IsPlayerOnAMission())
++			continue;
++		CEntity *entity = nil;
++		switch (blip.m_eBlipType) {
++		case BLIP_CAR: entity = CPools::GetVehiclePool()->GetAt(blip.m_nEntityHandle); break;
++		case BLIP_CHAR: {
++			CPed *ped = CPools::GetPedPool()->GetAt(blip.m_nEntityHandle);
++			if (ped)
++				entity = ped->InVehicle() && ped->m_pMyVehicle ? static_cast<CEntity*>(ped->m_pMyVehicle) : ped;
++			break;
++		}
++		case BLIP_OBJECT: entity = CPools::GetObjectPool()->GetAt(blip.m_nEntityHandle); break;
++		case BLIP_COORD:
++		case BLIP_CONTACT_POINT:
++			break;
++		default:
++			continue;
++		}
++		if (!entity && blip.m_eBlipType != BLIP_COORD && blip.m_eBlipType != BLIP_CONTACT_POINT)
++			continue;
++#ifdef MAP_ENHANCEMENTS
++		if (blip.m_eRadarSprite == RADAR_SPRITE_WAYPOINT)
++			snapshot.waypointIndex = snapshot.count;
++#endif
++		SecondaryMap::Marker &marker = snapshot.markers[snapshot.count++];
++		marker.x = entity ? entity->GetPosition().x : blip.m_vec2DPos.x;
++		marker.y = entity ? entity->GetPosition().y : blip.m_vec2DPos.y;
++		marker.color = 0xff000000u | (GetRadarTraceColour(blip.m_nColor, blip.m_bDim) >> 8);
++		unsigned sprite = blip.m_eRadarSprite;
++		if (sprite > RADAR_SPRITE_NONE && sprite < RADAR_SPRITE_COUNT &&
++		    RadarSprites[sprite] && RadarSprites[sprite]->m_pTexture)
++			strncpy(marker.icon, RadarSprites[sprite]->m_pTexture->name, sizeof(marker.icon) - 1);
++	}
++	SecondaryMap::publish(snapshot);
++}
++#endif
++
+ void CRadar::DrawMap()
+ {
+ 	if (!TheCamera.m_WideScreenOn && CHud::m_Wants_To_Draw_Hud) {
+@@ -1117,7 +1194,7 @@ CRadar::LoadTextures()
+ 					|| (x2 < 1 && y2 == 1)) // one pixel on each side of second to first/last line is transparent
+ 					pixels[x + y * 16] = 0;
+ 				else if((x2 == 2 && y2 >= 2)|| (y2 == 2 && x2 >= 2) )// colored square inside
+-#ifdef RW_GL3
++#if defined(RW_GL3) || defined(RW_VULKAN)
+ 					pixels[x + y * 16] = WAYPOINT_R | (WAYPOINT_G << 8) | (WAYPOINT_B << 16) | (255 << 24);
+ #else
+ 					pixels[x + y * 16] = WAYPOINT_B | (WAYPOINT_G << 8) | (WAYPOINT_R << 16) | (255 << 24);
+@@ -1489,34 +1566,48 @@ CRadar::DrawYouAreHereSprite(float x, float y)
+ void
+ CRadar::ToggleTargetMarker(float x, float y)
+ {
+-	if (TargetMarkerId == -1) {
+-		int nextBlip;
+-		for (nextBlip = NUMRADARBLIPS-1; nextBlip >= 0; nextBlip--) {
+-			if (!ms_RadarTrace[nextBlip].m_bInUse)
++	if (TargetMarkerId == -1)
++		SetTargetMarker(x, y);
++	else
++		ClearTargetMarker();
++}
++
++void
++CRadar::SetTargetMarker(float x, float y)
++{
++	int index = GetActualBlipArrayIndex(TargetMarkerId);
++	if (index < 0 || !ms_RadarTrace[index].m_bInUse) {
++		for (index = NUMRADARBLIPS - 1; index >= 0; index--) {
++			if (!ms_RadarTrace[index].m_bInUse)
+ 				break;
+ 		}
+-		
+-		if (nextBlip == 0)
++		if (index < 0)
+ 			return;
+-			
+-		ms_RadarTrace[nextBlip].m_eBlipType = BLIP_COORD;
+-		ms_RadarTrace[nextBlip].m_nColor = RADAR_TRACE_GRAY;
+-		ms_RadarTrace[nextBlip].m_bDim = 0;
+-		ms_RadarTrace[nextBlip].m_bInUse = 1;
+-		ms_RadarTrace[nextBlip].m_Radius = 1.0f;
+-		CVector pos(x, y, 0.0f);
+-		TargetMarkerPos = pos;
+-		ms_RadarTrace[nextBlip].m_vec2DPos = pos;
+-		ms_RadarTrace[nextBlip].m_vecPos = pos;
+-		ms_RadarTrace[nextBlip].m_nEntityHandle = 0;
+-		ms_RadarTrace[nextBlip].m_wScale = 5;
+-		ms_RadarTrace[nextBlip].m_eBlipDisplay = BLIP_DISPLAY_BLIP_ONLY;
+-		ms_RadarTrace[nextBlip].m_eRadarSprite = RADAR_SPRITE_WAYPOINT;
+-		TargetMarkerId = CRadar::GetNewUniqueBlipIndex(nextBlip);
+-	} else {
+-		ClearBlip(TargetMarkerId);
+-		TargetMarkerId = -1;
++
++		sRadarTrace &blip = ms_RadarTrace[index];
++		blip.m_eBlipType = BLIP_COORD;
++		blip.m_nColor = RADAR_TRACE_GRAY;
++		blip.m_bDim = 0;
++		blip.m_bInUse = 1;
++		blip.m_bShortRange = false;
++		blip.m_Radius = 1.0f;
++		blip.m_nEntityHandle = 0;
++		blip.m_wScale = 5;
++		blip.m_eBlipDisplay = BLIP_DISPLAY_BLIP_ONLY;
++		blip.m_eRadarSprite = RADAR_SPRITE_WAYPOINT;
++		TargetMarkerId = GetNewUniqueBlipIndex(index);
+ 	}
++
++	TargetMarkerPos = CVector(x, y, 0.0f);
++	ms_RadarTrace[index].m_vec2DPos = TargetMarkerPos;
++	ms_RadarTrace[index].m_vecPos = TargetMarkerPos;
++}
++
++void
++CRadar::ClearTargetMarker()
++{
++	ClearBlip(TargetMarkerId);
++	TargetMarkerId = -1;
+ }
+ #endif
+ 
+diff --git a/src/core/Radar.h b/src/core/Radar.h
+index afb37fe40eda64e435ef7b577d3a71aa7e918462..2cb8e45cbd9ae93aa1b2ee56401154abe62d042d 100644
+--- a/src/core/Radar.h
++++ b/src/core/Radar.h
+@@ -245,6 +245,8 @@ public:
+ 	static void DrawYouAreHereSprite(float, float);
+ #ifdef MAP_ENHANCEMENTS
+ 	static void ToggleTargetMarker(float, float);
++	static void SetTargetMarker(float x, float y);
++	static void ClearTargetMarker();
+ #endif
+ 	static uint8 CalculateBlipAlpha(float dist);
+ 	static void ChangeBlipBrightness(int32 i, int32 bright);
+@@ -257,6 +259,9 @@ public:
+ 	static bool DisplayThisBlip(int32 i);
+ 	static void Draw3dMarkers();
+ 	static void DrawBlips();
++#ifdef __ANDROID__
++	static void PublishSecondaryMap();
++#endif
+ 	static void DrawMap();
+ 	static void DrawRadarMap();
+ 	static void DrawRadarMask();
+diff --git a/src/core/config.h b/src/core/config.h
+index 7fe80f24b7ef2dc753f379859c6c92fcad4bcc60..035d2c13df7a85708b671585684f964704f8f364 100644
+--- a/src/core/config.h
++++ b/src/core/config.h
+@@ -315,10 +315,12 @@ enum Config {
+ #define DISABLE_VSYNC_ON_TEXTURE_CONVERSION // make texture conversion work faster by disabling vsync
+ //#define ANISOTROPIC_FILTERING	// set all textures to max anisotropic filtering
+ //#define USE_TEXTURE_POOL
+-#ifdef LIBRW
+-#define EXTENDED_COLOURFILTER		// more options for colour filter (replaces mblur)
++#if defined(LIBRW)
+ #define EXTENDED_PIPELINES		// custom render pipelines (includes Neo)
++#define EXTENDED_COLOURFILTER		// more options for colour filter (replaces mblur)
+ #define SCREEN_DROPLETS			// neo water droplets
++#endif
++#if defined(LIBRW) && !defined(RW_VULKAN)
+ #define NEW_RENDERER		// leeds-like world rendering, needs librw
+ #endif
+ 
+@@ -336,10 +338,10 @@ enum Config {
+ //#define DISABLE_CUTSCENE_SHADOWS
+ 
+ // Pad
+-#if !defined(RW_GL3) && defined(_WIN32)
++#if !defined(RW_GL3) && !defined(RW_VULKAN) && defined(_WIN32)
+ #define XINPUT
+ #endif
+-#if defined XINPUT || (defined RW_GL3 && !defined LIBRW_SDL2 && !defined GTA_HANDHELD)
++#if defined XINPUT || ((defined RW_GL3 || defined RW_VULKAN) && !defined LIBRW_SDL2 && !defined GTA_HANDHELD)
+ #define DETECT_JOYSTICK_MENU // Then we'll expect user to enter Controller->Detect joysticks if his joystick isn't detected at the start.
+ #endif
+ #define DETECT_PAD_INPUT_SWITCH // Adds automatic switch of pad related stuff between controller and kb/m
+@@ -488,8 +490,8 @@ static_assert(false, "SUPPORT_XBOX_SCRIPT and SUPPORT_MOBILE_SCRIPT are mutually
+ 	#define IGNORE_MOUSE_KEYBOARD // ignore mouse & keyboard input
+ #endif
+ 
+-#ifdef __SWITCH__
+-	#define USE_UNNAMED_SEM // named semaphores are unsupported on the switch
++#if defined(__SWITCH__) || defined(__ANDROID__)
++	#define USE_UNNAMED_SEM // named semaphores are unsupported on the switch and bionic
+ #endif
+ 
+ #endif // VANILLA_DEFINES
+diff --git a/src/core/main.cpp b/src/core/main.cpp
+index e84c6eebf0d209f6ec43bd1338dad43393ed705b..a34143276a233c2ef0e9e7099c08a52d8619f869 100644
+--- a/src/core/main.cpp
++++ b/src/core/main.cpp
+@@ -1,4 +1,7 @@
+ #include "common.h"
++#ifdef ANDROID
++#include "Radar.h"
++#endif
+ #include <time.h>
+ #include "rpmatfx.h"
+ #include "rphanim.h"
+@@ -166,13 +169,18 @@ Error(char *fmt, ...)
+ }
+ #endif
+ 
++#ifdef __ANDROID__
++extern void psAndroidFatal(const char *msg);
++#endif
++
+ void
+ ValidateVersion()
+ {
+ 	int32 file = CFileMgr::OpenFile("models\\coll\\peds.col", "rb");
+ 	char buff[128];
+ 
+-	if ( file != -1 )
++	// OpenFile returns 0 when the file is missing
++	if ( file > 0 )
+ 	{
+ 		CFileMgr::Seek(file, 100, SEEK_SET);
+ 		
+@@ -193,6 +201,12 @@ ValidateVersion()
+ 		}
+ 	}
+ 
++#ifdef __ANDROID__
++	// The loading screen would hang forever without a readable message.
++	psAndroidFatal("This is not a supported Grand Theft Auto: Vice City installation. "
++	               "Check that the complete PC game folder was imported.");
++#endif
++
+ 	LoadingScreen("Invalid version", NULL, NULL);
+ 	
+ 	while(true)
+@@ -1081,6 +1095,8 @@ DisplayGameDebugText()
+ 			"Win "
+ #elif defined __linux__
+ 		    "Linux "
++#elif defined __ANDROID__
++		    "Android "
+ #elif defined __APPLE__
+ 		    "Mac OS X "
+ #elif defined __FreeBSD__
+@@ -1097,7 +1113,7 @@ DisplayGameDebugText()
+ 		    "D3D9 "
+ #elif defined RWLIBS
+ 		    "D3D8 "
+-#elif defined RW_GL3
++#elif defined(RW_GL3) || defined(RW_VULKAN)
+ 		    "OpenGL "
+ #endif
+ #if defined AUDIO_OAL
+@@ -1545,6 +1561,9 @@ Idle(void *arg)
+ 	DMAudio.Service();
+ 	tbEndTimer("DMAudio.Service");
+ 
++#ifdef __ANDROID__
++	CRadar::PublishSecondaryMap();
++#endif
+ 	if(CGame::bDemoMode && CTimer::GetTimeInMilliseconds() > (3*60 + 30)*1000 && !CCutsceneMgr::IsCutsceneProcessing()){
+ 		WANT_TO_LOAD = false;
+ 		FrontEndMenuManager.m_bWantToRestart = true;
+@@ -1566,7 +1585,7 @@ Idle(void *arg)
+ 	if(!FrontEndMenuManager.m_bMenuActive && TheCamera.GetScreenFadeStatus() != FADE_2)
+ 	{
+ 		// This is from SA, but it's nice for windowed mode
+-#if defined(GTA_PC) && !defined(RW_GL3)
++#if defined(GTA_PC) && !defined(RW_GL3) && !defined(RW_VULKAN)
+ 		RwV2d pos;
+ 		pos.x = SCREEN_WIDTH / 2.0f;
+ 		pos.y = SCREEN_HEIGHT / 2.0f;
+@@ -1630,9 +1649,11 @@ Idle(void *arg)
+ 		        TheCamera.SetMotionBlurAlpha(150);
+ 
+ #ifdef SCREEN_DROPLETS
+-		CPostFX::GetBackBuffer(Scene.camera);
+ 		ScreenDroplets::Process();
+-		ScreenDroplets::Render();
++		if(ScreenDroplets::ms_numDrops != 0){
++			CPostFX::GetBackBuffer(Scene.camera);
++			ScreenDroplets::Render();
++		}
+ #endif
+ 
+ 		tbStartTimer(0, "RenderMotionBlur");
+diff --git a/src/extras/custompipes.cpp b/src/extras/custompipes.cpp
+index a485138eab86466a922e20ac5458e66067b434dc..c9fa9b8ffa914f3019dbeea599dc5a4d753bf2ff 100644
+--- a/src/extras/custompipes.cpp
++++ b/src/extras/custompipes.cpp
+@@ -141,15 +141,35 @@ EnvMapRender(void)
+ 	EnvMapCam->clear(&skycol, rwCAMERACLEARZ|rwCAMERACLEARIMAGE);
+ 	RwCameraBeginUpdate(EnvMapCam);
+ 	bRenderingEnvMap = true;
++#ifdef RW_VULKAN
++	rw::vk::setAtomicCullCamera(EnvMapCam);
++#endif
+ 	RenderEnvMapScene();
++#ifdef RW_VULKAN
++	rw::vk::setAtomicCullCamera(nil);
++#endif
+ 	bRenderingEnvMap = false;
+ 
+ 	if(EnvMaskTex){
++#ifdef RW_VULKAN
++		// The mask multiplies the whole reflection texture regardless of scene depth.
++		uint32 zTest = rw::GetRenderState(rw::ZTESTENABLE);
++		uint32 zWrite = rw::GetRenderState(rw::ZWRITEENABLE);
++		uint32 alphaTest = rw::GetRenderState(rw::ALPHATESTFUNC);
++		rw::SetRenderState(rw::ZTESTENABLE, FALSE);
++		rw::SetRenderState(rw::ZWRITEENABLE, FALSE);
++		rw::SetRenderState(rw::ALPHATESTFUNC, rw::ALPHAALWAYS);
++#endif
+ 		rw::SetRenderState(rw::VERTEXALPHA, TRUE);
+ 		rw::SetRenderState(rw::SRCBLEND, rw::BLENDZERO);
+ 		rw::SetRenderState(rw::DESTBLEND, rw::BLENDSRCCOLOR);
+ 		rw::SetRenderStatePtr(rw::TEXTURERASTER, EnvMaskTex->raster);
+ 		rw::im2d::RenderIndexedPrimitive(rw::PRIMTYPETRILIST, EnvScreenQuad, 4, QuadIndices, 6);
++#ifdef RW_VULKAN
++		rw::SetRenderState(rw::ZTESTENABLE, zTest);
++		rw::SetRenderState(rw::ZWRITEENABLE, zWrite);
++		rw::SetRenderState(rw::ALPHATESTFUNC, alphaTest);
++#endif
+ 		rw::SetRenderState(rw::SRCBLEND, rw::BLENDSRCALPHA);
+ 		rw::SetRenderState(rw::DESTBLEND, rw::BLENDINVSRCALPHA);
+ 	}
+@@ -505,6 +525,9 @@ CustomPipeRegister(void)
+ #ifdef RW_OPENGL
+ 	CustomPipeRegisterGL();
+ #endif
++#ifdef RW_VULKAN
++	CustomPipeRegisterVK();
++#endif
+ 
+ 	CustomMatOffset = rw::Material::registerPlugin(sizeof(CustomMatExt), MAKECHUNKID(rwVENDORID_ROCKSTAR, 0x80),
+ 		CustomMatCtor, nil, CustomMatCopy);
+diff --git a/src/extras/custompipes.h b/src/extras/custompipes.h
+index 7ad239f0d7e7f55de49322a0d3d7bbe622dd2553..d9d5deda55702386a7c5a48ecd2c927773d821af 100644
+--- a/src/extras/custompipes.h
++++ b/src/extras/custompipes.h
+@@ -71,6 +71,7 @@ char *ReadTweakValueTable(char *fp, InterpolatedValue &interp);
+ 
+ void CustomPipeRegister(void);
+ void CustomPipeRegisterGL(void);
++void CustomPipeRegisterVK(void);
+ void CustomPipeInit(void);
+ void CustomPipeShutdown(void);
+ void SetTxdFindCallback(void);
+diff --git a/src/extras/postfx.cpp b/src/extras/postfx.cpp
+index ee6c3964e29d495ae6bdde489dc916d936842e89..e4f8726b709c7b96e02f732b97f7c578cc3cac71 100644
+--- a/src/extras/postfx.cpp
++++ b/src/extras/postfx.cpp
+@@ -57,6 +57,10 @@ CPostFX::Open(RwCamera *cam)
+ 	uint32 depth  = RwRasterGetDepth(RwCameraGetRaster(cam));
+ 	pFrontBuffer = RwRasterCreate(width, height, depth, rwRASTERTYPECAMERATEXTURE);
+ 	pBackBuffer = RwRasterCreate(width, height, depth, rwRASTERTYPECAMERATEXTURE);
++	if(pFrontBuffer == nil || pBackBuffer == nil){
++		Close();
++		return;
++	}
+ 	bJustInitialised = true;
+ 
+ 	float zero, xmax, ymax;
+@@ -267,6 +271,10 @@ void
+ CPostFX::RenderOverlayShader(RwCamera *cam, int32 r, int32 g, int32 b, int32 a)
+ {
+ 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pBackBuffer);
++#ifdef RW_VULKAN
++	rw::vk::PostFXParams params = {};
++	rw::vk::ShaderKind shader;
++#endif
+ 
+ 	if(EffectSwitch == POSTFX_MOBILE){
+ 		float mult[3], add[3];
+@@ -287,6 +295,11 @@ CPostFX::RenderOverlayShader(RwCamera *cam, int32 r, int32 g, int32 b, int32 a)
+ 		contrast->use();
+ 		glUniform3fv(contrast->uniformLocations[u_contrastMult], 1, mult);
+ 		glUniform3fv(contrast->uniformLocations[u_contrastAdd], 1, add);
++#endif
++#ifdef RW_VULKAN
++		memcpy(params.multiply, mult, sizeof(mult));
++		memcpy(params.add, add, sizeof(add));
++		shader = rw::vk::SHADER_POSTFX_MOBILE;
+ #endif
+ 	}else{
+ 		float f = Intensity;
+@@ -303,9 +316,17 @@ CPostFX::RenderOverlayShader(RwCamera *cam, int32 r, int32 g, int32 b, int32 a)
+ 		rw::gl3::im2dOverrideShader = colourFilterVC;
+ 		colourFilterVC->use();
+ 		glUniform4fv(colourFilterVC->uniformLocations[u_blurcolor], 1, blurcolors);
++#endif
++#ifdef RW_VULKAN
++		memcpy(params.multiply, blurcolors, sizeof(blurcolors));
++		shader = rw::vk::SHADER_POSTFX_VC;
+ #endif
+ 	}
++#ifdef RW_VULKAN
++	rw::vk::drawIm2DPostFX(shader, Vertex, 4, Index, 6, params);
++#else
+ 	RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, Vertex, 4, Index, 6);
++#endif
+ #ifdef RW_D3D9
+ 	rw::d3d::im2dOverridePS = nil;
+ #endif
+@@ -381,6 +402,8 @@ CPostFX::NeedFrontBuffer(int32 type)
+ void
+ CPostFX::GetBackBuffer(RwCamera *cam)
+ {
++	if(pBackBuffer == nil)
++		return;
+ 	RwRasterPushContext(pBackBuffer);
+ 	RwRasterRenderFast(RwCameraGetRaster(cam), 0, 0);
+ 	RwRasterPopContext();
+@@ -393,8 +416,10 @@ CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blu
+ 
+ 	if(pFrontBuffer == nil)
+ 		Open(cam);
+-	assert(pFrontBuffer);
+-	assert(pBackBuffer);
++	if(pFrontBuffer == nil || pBackBuffer == nil){
++		POP_RENDERGROUP();
++		return;
++	}
+ 
+ 	if(type == MOTION_BLUR_LIGHT_SCENE){
+ 		SmoothColor(red, green, blue, blur);
+diff --git a/src/extras/screendroplets.cpp b/src/extras/screendroplets.cpp
+index cc86808fe97bb066bab173ffe14bac3a9e1b8b8f..ae7d1c0a9b0df4bb16908ef462066ae22703562d 100644
+--- a/src/extras/screendroplets.cpp
++++ b/src/extras/screendroplets.cpp
+@@ -49,10 +49,14 @@ float ScreenDroplets::ms_camUpAngle;
+ int ScreenDroplets::ms_splashDuration;
+ CParticleObject *ScreenDroplets::ms_splashObject;
+ 
++#ifdef RW_VULKAN
++using rw::vk::Im2DVertexUV2;
++#else
+ struct Im2DVertexUV2 : rw::RWDEVICE::Im2DVertex
+ {
+ 	rw::float32 u2, v2;
+ };
++#endif
+ 
+ #ifdef RW_D3D9
+ static void *screenDroplet_PS;
+@@ -62,9 +66,11 @@ static rw::gl3::Shader *screenDroplet;
+ #endif
+ 
+ // platform specific
++#ifndef RW_VULKAN
+ static void openim2d_uv2(void);
+ static void closeim2d_uv2(void);
+ static void RenderIndexedPrimitive_UV2(RwPrimitiveType primType, Im2DVertexUV2 *vertices, RwInt32 numVertices, RwImVertexIndex *indices, RwInt32 numIndices);
++#endif
+ 
+ static Im2DVertexUV2 VertexBuffer[TEMPBUFFERVERTSIZE];
+ 
+@@ -110,7 +116,9 @@ ScreenDroplets::InitDraw(void)
+ 	ms_screenTex = RwTextureCreate(nil);
+ 	RwTextureSetFilterMode(ms_screenTex, rwFILTERLINEAR);
+ 
++#ifndef RW_VULKAN
+ 	openim2d_uv2();
++#endif
+ #ifdef RW_D3D9
+ #include "shaders/obj/screenDroplet_PS.inc"
+ 	screenDroplet_PS = rw::d3d::createPixelShader(screenDroplet_PS_cso);
+@@ -155,7 +163,9 @@ ScreenDroplets::Shutdown(void)
+ 	}
+ #endif
+ 
++#ifndef RW_VULKAN
+ 	closeim2d_uv2();
++#endif
+ }
+ 
+ void
+@@ -171,9 +181,14 @@ static void
+ FlushBuffer(void)
+ {
+ 	if(TempBufferIndicesStored){
++#ifdef RW_VULKAN
++		rw::vk::drawScreenDroplets(VertexBuffer, TempBufferVerticesStored,
++			TempBufferRenderIndexList, TempBufferIndicesStored);
++#else
+ 		RenderIndexedPrimitive_UV2(rwPRIMTYPETRILIST,
+ 			VertexBuffer, TempBufferVerticesStored,
+ 			TempBufferRenderIndexList, TempBufferIndicesStored);
++#endif
+ 		TempBufferVerticesStored = 0;
+ 		TempBufferIndicesStored = 0;
+ 	}
+@@ -196,6 +211,8 @@ StartStoring(int numIndices, int numVertices, RwImVertexIndex **indexStart, Im2D
+ void
+ ScreenDroplets::Render(void)
+ {
++	if(CPostFX::pBackBuffer == nil || ms_maskTex == nil || ms_screenTex == nil)
++		return;
+ 	ScreenDrop *drop;
+ 
+ 	DefinedState();
+@@ -214,6 +231,9 @@ ScreenDroplets::Render(void)
+ 	rw::gl3::im2dOverrideShader = screenDroplet;
+ 	rw::gl3::setTexture(1, ms_screenTex);
+ #endif
++#ifdef RW_VULKAN
++	rw::vk::setTexture(1, ms_screenTex);
++#endif
+ 
+ 	RenderBuffer::ClearRenderBuffer();
+ 	for(drop = &ms_drops[0]; drop < &ms_drops[MAXDROPS]; drop++)
+@@ -229,6 +249,9 @@ ScreenDroplets::Render(void)
+ 	rw::gl3::im2dOverrideShader = nil;
+ 	rw::gl3::setTexture(1, nil);
+ #endif
++#ifdef RW_VULKAN
++	rw::vk::setTexture(1, nil);
++#endif
+ 
+ 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, FALSE);
+ 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
+diff --git a/src/extras/shaders/obj/neoRimSkin_vert.inc b/src/extras/shaders/obj/neoRimSkin_vert.inc
+index 01b739b207ebfbf5d7b5f7dfd2bf76adda52b6ff..fb7fb43f48df0b09f61c39f9ae4da6802bb657ac 100644
+--- a/src/extras/shaders/obj/neoRimSkin_vert.inc
++++ b/src/extras/shaders/obj/neoRimSkin_vert.inc
+@@ -1,5 +1,10 @@
+ const char *neoRimSkin_vert_src =
++// Keep inside the 256 vertex uniform vectors of a baseline GLES 3.0 GPU.
++#ifdef LIBRW_FORCE_GLES
++"uniform mat4 u_boneMatrices[32];\n"
++#else
+ "uniform mat4 u_boneMatrices[64];\n"
++#endif
+ 
+ "uniform vec3 u_viewVec;\n"
+ "uniform vec4 u_rampStart;\n"
+diff --git a/src/rw/RwHelper.cpp b/src/rw/RwHelper.cpp
+index 25cd2eef9c4176329ddb14215fc5ee5c3f721682..ac0fde8216c7b4b1802a919fe2ab2c777cea8814 100644
+--- a/src/rw/RwHelper.cpp
++++ b/src/rw/RwHelper.cpp
+@@ -4,6 +4,9 @@
+ 
+ #include "Timecycle.h"
+ #include "skeleton.h"
++#ifdef __ANDROID__
++extern int psAndroidRenderScale(void);
++#endif
+ #include "Debug.h"
+ #include "MBlur.h"
+ #if !defined(FINAL) || defined(DEBUGMENU)
+@@ -538,7 +541,14 @@ CameraSize(RwCamera * camera, RwRect * rect,
+ 			 * Create new rasters...
+ 			 */
+ 
+-			raster = RwRasterCreate(rect->w, rect->h, 0, rwRASTERTYPECAMERA);
++#ifdef __ANDROID__
++			// Below native resolution the camera renders into an offscreen
++			// texture that librw scales up on present.
++			const int32 cameraRasterType = psAndroidRenderScale() < 100 ? rw::Raster::CAMERATEXTURE : rwRASTERTYPECAMERA;
++#else
++			const int32 cameraRasterType = rwRASTERTYPECAMERA;
++#endif
++			raster = RwRasterCreate(rect->w, rect->h, 0, cameraRasterType);
+ 			zRaster = RwRasterCreate(rect->w, rect->h, 0, rwRASTERTYPEZBUFFER);
+ 
+ 			if( raster && zRaster )
+diff --git a/src/skel/crossplatform.cpp b/src/skel/crossplatform.cpp
+index 58ab79207282458ecbbd784311a390e8ebb4f5e8..cbf321d0de7eaee621743876d61349a2149cd23b 100644
+--- a/src/skel/crossplatform.cpp
++++ b/src/skel/crossplatform.cpp
+@@ -91,7 +91,13 @@ void GetDateFormat(int unused1, int unused2, SYSTEMTIME* in, int unused3, char*
+ 	linuxTime.tm_hour = in->wHour;
+ 	linuxTime.tm_min = in->wMinute;
+ 	linuxTime.tm_sec = in->wSecond;
+-	strftime(out, size, nl_langinfo(D_FMT), &linuxTime);
++	strftime(out, size,
++#ifdef __ANDROID__
++		"%x",
++#else
++		nl_langinfo(D_FMT),
++#endif
++		&linuxTime);
+ }
+ 
+ void FileTimeToSystemTime(time_t* writeTime, SYSTEMTIME* out) {
+@@ -214,7 +220,13 @@ char* casepath(char const* path, bool checkPathFirst)
+     #endif
+     if (p[0] == '/' || p[0] == '\\')
+     {
++#ifdef __ANDROID__
++        // Reading / is denied for apps and every attempt raises an audit line;
++        // the stat-based walk below does not need the listing.
++        d = nil;
++#else
+         d = opendir("/");
++#endif
+     }
+     else
+     {
+@@ -224,9 +236,8 @@ char* casepath(char const* path, bool checkPathFirst)
+         rl = 1;
+     }
+ 
+-    bool cantProceed = false; // just convert slashes in what's left in string, don't correct case of letters(because we can't)
++    bool cantProceed = false; // just convert slashes in what's left
+     bool mayBeTrailingSlash = false;
+-
+     while (c = strsep(&p, "/\\"))
+     {
+         // May be trailing slash(allow), slash at the start(avoid), or multiple slashes(avoid)
+@@ -238,46 +249,77 @@ char* casepath(char const* path, bool checkPathFirst)
+             mayBeTrailingSlash = false;
+         }
+ 
++        size_t parentLen = rl;
+         out[rl] = '/';
+         rl += 1;
+         out[rl] = 0;
+ 
+-        if (cantProceed)
+-        {
+-            strcpy(out + rl, c);
++        // Exact spelling first, so that parents the app may traverse but not
++        // list (Android /data) still resolve.
++        strcpy(out + rl, c);
++        struct stat st;
++        if (stat(out, &st) == 0) {
+             rl += strlen(c);
++            if (d) {
++                closedir(d);
++                d = nil;
++            }
++            d = opendir(out);
++            cantProceed = d == nil;
+             continue;
+         }
+ 
+-        struct dirent* e;
+-        while (e = readdir(d))
+-        {
+-            if (strcasecmp(c, e->d_name) == 0)
++        // Not found as written: look it up in the parent directory. Listing
++        // may only become possible again further down (the app's own folder).
++        out[parentLen] = 0;
++        if (!d)
++            d = opendir(out);
++        out[parentLen] = '/';
++        out[parentLen + 1] = 0;
++
++        struct dirent* e = nil;
++        if (d) {
++            cantProceed = false;
++            while (e = readdir(d))
+             {
+-                strcpy(out + rl, e->d_name);
+-                int reportedLen = (int)strlen(e->d_name);
+-                rl += reportedLen;
+-                assert(reportedLen == strlen(c) && "casepath: This is not good at all");
+-
+-                closedir(d);
+-                d = opendir(out);
+-
+-                // Either it wasn't a folder, or permission error, I/O error etc.
+-                if (!d) {
+-                    cantProceed = true;
++                if (strcasecmp(c, e->d_name) == 0)
++                {
++                    strcpy(out + rl, e->d_name);
++                    int reportedLen = (int)strlen(e->d_name);
++                    rl += reportedLen;
++                    assert(reportedLen == strlen(c) && "casepath: This is not good at all");
++
++                    closedir(d);
++                    d = opendir(out);
++
++                    // Either it wasn't a folder, or permission error, I/O error etc.
++                    if (!d) {
++                        cantProceed = true;
++                    }
++
++                    break;
+                 }
+-
+-                break;
++            }
++            if (!e && d) {
++                closedir(d);
++                d = nil;
+             }
+         }
+ 
+         if (!e)
+         {
+-            printf("casepath couldn't find dir/file \"%s\", full path was %s\n", c, path);
+-            // No match, add original name and continue converting further slashes.
++            if (d || cantProceed) {
++                // Cannot look the name up; keep it as written.
++            } else {
++                printf("casepath couldn't find dir/file \"%s\", full path was %s\n", c, path);
++            }
+             strcpy(out + rl, c);
+             rl += strlen(c);
+             cantProceed = true;
++            if (d) {
++                closedir(d);
++                d = nil;
++            }
+         }
+     }
+ 
+diff --git a/src/skel/crossplatform.h b/src/skel/crossplatform.h
+index 91aa4d37c664dae40bc3845f082f8e0df0b2d1cc..22a9239deb86c5d2dea1e083aec28a17bfdb83d9 100644
+--- a/src/skel/crossplatform.h
++++ b/src/skel/crossplatform.h
+@@ -65,7 +65,7 @@ int _caserename(const char *old_filename, const char *new_filename);
+ #define caserename _caserename
+ #endif
+ 
+-#ifdef RW_GL3
++#if defined(RW_GL3) || defined(RW_VULKAN)
+ typedef struct
+ {
+ #ifdef LIBRW_SDL2
+diff --git a/src/skel/sdl2/sdl2.cpp b/src/skel/sdl2/sdl2.cpp
+index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab70418931eb7d 100644
+--- a/src/skel/sdl2/sdl2.cpp
++++ b/src/skel/sdl2/sdl2.cpp
+@@ -1,4 +1,4 @@
+-#if defined RW_GL3 && defined LIBRW_SDL2
++#if (defined RW_GL3 || defined RW_VULKAN) && defined LIBRW_SDL2
+ 
+ long _dwOperatingSystemVersion;
+ #include <sys/sysinfo.h>
+@@ -7,6 +7,7 @@ long _dwOperatingSystemVersion;
+ #include <signal.h>
+ #include <stddef.h>
+ #include <stdio.h>
++#include <unistd.h>
+ #include <unordered_map>
+ 
+ #include "common.h"
+@@ -89,8 +90,136 @@ void _psCreateFolder(const char *path)
+ /*
+  *****************************************************************************
+  */
++#ifdef __ANDROID__
++// Set from --game-dir/--config-dir before the engine starts. The config
++// directory only holds launcher-owned files (controller_map.txt, last_error.txt).
++static char szAndroidGameDir[PATH_MAX];
++static char szAndroidConfigDir[PATH_MAX];
++// Internal render resolution as a percentage of the surface size; 100 is native.
++static int gAndroidRenderScale = 100;
++bool gbAndroidShowFPS = false;
++float gAndroidFps = 0.0f;
++static int gAndroidMaxFPS = 30;
++
++int psAndroidRenderScale(void) { return gAndroidRenderScale; }
++
++static int
++psAndroidScaleDimension(int v)
++{
++	if(gAndroidRenderScale >= 100)
++		return v;
++	return (v * gAndroidRenderScale / 100) & ~1;
++}
++
++const char *psGetAndroidConfigDir(void)
++{
++	return szAndroidConfigDir;
++}
++
++// Controller profile written by the launcher (see ControllerProfile.java).
++// It names the device by vendor/product/name rather than a per-unit id, so
++// identical controllers share a profile. Values are SDL button (bN) or axis
++// (aN, aN~ to invert) indices in the numbering SDL's Android driver uses.
++static char gAndroidPreferredController[128];
++static const char *psAndroidConfigPath(const char *leaf);
++
++static void
++psAndroidSetupControllers()
++{
++	FILE *f = fopen(psAndroidConfigPath("controller_map.txt"), "r");
++	if(!f)
++		return;
++
++	int vendor = -1, product = -1;
++	char deviceName[128] = "";
++	char bindings[2048] = "";
++	struct { const char *action; const char *key; } actions[] = {
++		{ "a", "a" }, { "b", "b" }, { "x", "x" }, { "y", "y" },
++		{ "back", "back" }, { "guide", "guide" }, { "start", "start" },
++		{ "leftstick", "leftstick" }, { "rightstick", "rightstick" },
++		{ "leftshoulder", "leftshoulder" }, { "rightshoulder", "rightshoulder" },
++		{ "dpup", "dpup" }, { "dpdown", "dpdown" }, { "dpleft", "dpleft" }, { "dpright", "dpright" },
++		{ "leftx", "leftx" }, { "lefty", "lefty" }, { "rightx", "rightx" }, { "righty", "righty" },
++		{ "lefttrigger", "lefttrigger" }, { "righttrigger", "righttrigger" },
++	};
++
++	char line[512];
++	while(fgets(line, sizeof(line), f)){
++		char *nl = strpbrk(line, "\r\n");
++		if(nl) *nl = '\0';
++		char *eq = strchr(line, '=');
++		if(!eq) continue;
++		*eq = '\0';
++		const char *key = line, *value = eq+1;
++
++		if(!strcmp(key, "vendor")) vendor = atoi(value);
++		else if(!strcmp(key, "product")) product = atoi(value);
++		else if(!strcmp(key, "name")) strncpy(deviceName, value, sizeof(deviceName)-1);
++		else if(!strcmp(key, "preferred")) strncpy(gAndroidPreferredController, value, sizeof(gAndroidPreferredController)-1);
++		else if(!strcmp(key, "deadzone_left")) ControlsManager.m_lStickDeadzone = (float)atof(value);
++		else if(!strcmp(key, "deadzone_right")) ControlsManager.m_rStickDeadzone = (float)atof(value);
++		else {
++			for(const auto &a : actions){
++				if(!strcmp(key, a.action)){
++					char entry[64];
++					snprintf(entry, sizeof(entry), ",%s:%s", a.action, value);
++					strncat(bindings, entry, sizeof(bindings)-strlen(bindings)-1);
++					break;
++				}
++			}
++		}
++	}
++	fclose(f);
++
++	if(!bindings[0])
++		return;
++
++	for(int i = 0; i < SDL_NumJoysticks(); i++){
++		if(vendor >= 0 && SDL_JoystickGetDeviceVendor(i) != (Uint16)vendor) continue;
++		if(product >= 0 && SDL_JoystickGetDeviceProduct(i) != (Uint16)product) continue;
++		const char *name = SDL_JoystickNameForIndex(i);
++		if(deviceName[0] && (!name || strcmp(name, deviceName) != 0)) continue;
++
++		char guid[33];
++		SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(i), guid, sizeof(guid));
++		char mapping[2560];
++		snprintf(mapping, sizeof(mapping), "%s,%s,platform:Android%s", guid, name ? name : "", bindings);
++		if(SDL_GameControllerAddMapping(mapping) < 0)
++			SDL_Log("re3: controller mapping rejected: %s", SDL_GetError());
++		else
++			SDL_Log("re3: controller profile applied to %s", name ? name : "?");
++	}
++}
++
++// Records a fatal start-up problem and returns to the launcher, which shows
++// the text when it comes back to the foreground. SDL's message box cannot be
++// used here because the engine window does not exist yet.
++void
++psAndroidFatal(const char *msg)
++{
++	char path[PATH_MAX];
++	snprintf(path, sizeof(path), "%s/last_error.txt", szAndroidConfigDir);
++	if(FILE *f = fopen(path, "w")){
++		fputs(msg, f);
++		fclose(f);
++	}
++	SDL_Log("re3: %s", msg);
++	// Static destructors assume an engine that was fully initialised
++	_exit(2);
++}
++
++static const char *psAndroidConfigPath(const char *leaf)
++{
++	static char path[PATH_MAX];
++	snprintf(path, sizeof(path), "%s/%s", szAndroidConfigDir, leaf);
++	return path;
++}
++#endif
++
+ const char *_psGetUserFilesFolder()
+ {
++	// Same place as the desktop port: inside the game folder, so existing
++	// saves are found and new ones stay with the game.
+ 	static char szUserFiles[256];
+ 	strcpy(szUserFiles, "userfiles");
+ 	_psCreateFolder(szUserFiles);
+@@ -116,9 +245,142 @@ psCameraBeginUpdate(RwCamera *camera)
+ /*
+  *****************************************************************************
+  */
++#ifdef __ANDROID__
++#include <time.h>
++#include <dirent.h>
++#include <vector>
++extern uint64 gCdReadCount, gCdReadBytes, gCdReadNanos, gCdSyncCount, gCdSyncNanos;
++
++// One CSV line per second in titles/<id>/perf.csv: frame times, CPU time of the
++// game thread and the two busiest other threads, streaming counters, memory.
++struct PerfThread { int tid; unsigned long long cpu; char comm[16]; };
++static std::vector<PerfThread> gPerfPrev;
++static struct timespec gPerfLast;
++static struct timespec gPerfFrameLast;
++static unsigned long long gPerfLastGameCpu, gPerfLastCd[5];
++static int gPerfFrames;
++static double gPerfFrameMsSum, gPerfFrameMsMax;
++static bool gPerfStarted, gPerfHeader;
++static FILE *gPerfFile;
++
++static unsigned long long
++psThreadCpu(int tid, char *comm)
++{
++	char path[64], buf[512];
++	snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
++	FILE *f = fopen(path, "r");
++	if(!f) return 0;
++	int n = fread(buf, 1, sizeof(buf)-1, f);
++	fclose(f);
++	buf[n > 0 ? n : 0] = 0;
++	char *p = strrchr(buf, ')');
++	unsigned long long ut = 0, st = 0;
++	if(p) sscanf(p + 2, "%*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu %llu", &ut, &st);
++	if(comm){
++		char *q = strchr(buf, '(');
++		comm[0] = 0;
++		if(q && p){
++			int len = (int)(p - q - 1);
++			if(len > 15) len = 15;
++			memcpy(comm, q + 1, len);
++			comm[len] = 0;
++		}
++	}
++	return (ut + st) * 1000000000ull / sysconf(_SC_CLK_TCK);
++}
++
++static double
++msdiff(struct timespec a, struct timespec b)
++{
++	return (a.tv_sec - b.tv_sec) * 1000.0 + (a.tv_nsec - b.tv_nsec) / 1e6;
++}
++
++static void
++psPerfTick()
++{
++	struct timespec now, cpu;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
++	if(!gPerfStarted){
++		gPerfStarted = true;
++		gPerfLast = gPerfFrameLast = now;
++		gPerfLastGameCpu = cpu.tv_sec * 1000000000ull + cpu.tv_nsec;
++		gPerfLastCd[0] = gCdReadCount; gPerfLastCd[1] = gCdReadBytes; gPerfLastCd[2] = gCdReadNanos; gPerfLastCd[3] = gCdSyncCount; gPerfLastCd[4] = gCdSyncNanos;
++		return;
++	}
++	if(gPerfFrames > 0){
++		double ms = msdiff(now, gPerfFrameLast);
++		gPerfFrameMsSum += ms;
++		if(ms > gPerfFrameMsMax) gPerfFrameMsMax = ms;
++	}
++	gPerfFrameLast = now;
++	gPerfFrames++;
++	if(msdiff(now, gPerfLast) < 1000.0)
++		return;
++	double wall = msdiff(now, gPerfLast);
++	gPerfLast = now;
++	gAndroidFps = (float)(gPerfFrames / (wall / 1000.0));
++	unsigned long long gameCpu = cpu.tv_sec * 1000000000ull + cpu.tv_nsec;
++	double gameCpuPct = (gameCpu - gPerfLastGameCpu) / 1e6 / wall * 100.0;
++	gPerfLastGameCpu = gameCpu;
++
++	std::vector<PerfThread> cur;
++	DIR *d = opendir("/proc/self/task");
++	if(d){
++		struct dirent *e;
++		while((e = readdir(d))){
++			int tid = atoi(e->d_name);
++			if(tid <= 0) continue;
++			PerfThread pt; pt.tid = tid; pt.comm[0] = 0;
++			pt.cpu = psThreadCpu(tid, pt.comm);
++			cur.push_back(pt);
++		}
++		closedir(d);
++	}
++	unsigned long long bestCpu[2] = {0, 0};
++	char bestName[2][16] = {{0},{0}};
++	for(PerfThread &c : cur){
++		if(strcmp(c.comm, "SDLThread") == 0) continue;
++		for(PerfThread &p : gPerfPrev) if(p.tid == c.tid){
++			unsigned long long dlt = c.cpu > p.cpu ? c.cpu - p.cpu : 0;
++			if(dlt > bestCpu[0]){ bestCpu[1] = bestCpu[0]; strcpy(bestName[1], bestName[0]); bestCpu[0] = dlt; strcpy(bestName[0], c.comm); }
++			else if(dlt > bestCpu[1]){ bestCpu[1] = dlt; strcpy(bestName[1], c.comm); }
++			break;
++		}
++	}
++	gPerfPrev = cur;
++	unsigned long long cdReads = gCdReadCount - gPerfLastCd[0], cdBytes = gCdReadBytes - gPerfLastCd[1], cdNanos = gCdReadNanos - gPerfLastCd[2], cdSyncs = gCdSyncCount - gPerfLastCd[3], cdSyncNanos = gCdSyncNanos - gPerfLastCd[4];
++	gPerfLastCd[0] = gCdReadCount; gPerfLastCd[1] = gCdReadBytes; gPerfLastCd[2] = gCdReadNanos; gPerfLastCd[3] = gCdSyncCount; gPerfLastCd[4] = gCdSyncNanos;
++
++	long rss = 0;
++	if(FILE *st = fopen("/proc/self/status", "r")){
++		char line[256];
++		while(fgets(line, sizeof line, st)) if(!strncmp(line, "VmRSS:", 6)) rss = atol(line + 6);
++		fclose(st);
++	}
++	if(!gPerfFile){
++		char path[PATH_MAX];
++		snprintf(path, sizeof(path), "%s/perf.csv", szAndroidConfigDir);
++		gPerfFile = fopen(path, "a");
++	}
++	if(gPerfFile){
++		if(!gPerfHeader){ fprintf(gPerfFile, "t_s,frames,avg_ms,max_ms,game_cpu_pct,thread1,thread1_cpu_pct,thread2,thread2_cpu_pct,cd_reads,cd_kb,cd_read_ms,cd_syncs,cd_sync_wait_ms,rss_kb\n"); gPerfHeader = true; }
++		fprintf(gPerfFile, "%.1f,%d,%.1f,%.1f,%.0f,%s,%.0f,%s,%.0f,%llu,%llu,%.1f,%llu,%.1f,%ld\n",
++			now.tv_sec + now.tv_nsec / 1e9, gPerfFrames, gPerfFrames ? gPerfFrameMsSum / gPerfFrames : 0, gPerfFrameMsMax, gameCpuPct,
++			bestName[0], bestCpu[0] / 1e6 / wall * 100.0, bestName[1], bestCpu[1] / 1e6 / wall * 100.0,
++			cdReads, cdBytes / 1024, cdNanos / 1e6, cdSyncs, cdSyncNanos / 1e6, rss);
++		fflush(gPerfFile);
++	}
++	gPerfFrames = 0; gPerfFrameMsSum = 0; gPerfFrameMsMax = 0;
++}
++#endif
++
+ void
+ psCameraShowRaster(RwCamera *camera)
+ {
++#ifdef __ANDROID__
++	psPerfTick();
++#endif
+ #ifdef LEGACY_MENU_OPTIONS
+ 	if (FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
+ #else
+@@ -547,12 +809,28 @@ psSelectDevice()
+ 			SDL_DisplayMode mode;
+ 			// TODO how to get displayIndex for the current display?
+ 			SDL_GetCurrentDisplayMode(0, &mode);
++#ifdef __ANDROID__
++			FrontEndMenuManager.m_nPrefsWidth = psAndroidScaleDimension(mode.w);
++			FrontEndMenuManager.m_nPrefsHeight = psAndroidScaleDimension(mode.h);
++#else
+ 			FrontEndMenuManager.m_nPrefsWidth = mode.w;
+ 			FrontEndMenuManager.m_nPrefsHeight = mode.h;
++#endif
+ 			FrontEndMenuManager.m_nPrefsDepth = 32;
+ 			FrontEndMenuManager.m_nPrefsWindowed = 0;
+ 		}
+ 
++#ifdef __ANDROID__
++		{
++			SDL_DisplayMode mode;
++			SDL_GetCurrentDisplayMode(0, &mode);
++			FrontEndMenuManager.m_nPrefsWidth = mode.w;
++			FrontEndMenuManager.m_nPrefsHeight = mode.h;
++			FrontEndMenuManager.m_nPrefsDepth = 32;
++			FrontEndMenuManager.m_nPrefsWindowed = 1;
++		}
++#endif
++
+ 		// Find the videomode that best fits what we got from the settings file
+ 		RwInt32 bestFsMode = -1;
+ 		RwInt32 bestWidth = -1;
+@@ -656,11 +934,17 @@ bool IsThisJoystickBlacklisted(int i)
+ #ifndef DETECT_JOYSTICK_MENU
+ 	return false;
+ #else
++	const char* joyname = SDL_JoystickNameForIndex(i);
++
++#ifdef __ANDROID__
++	// The launcher's preferred controller wins over anything else plugged in.
++	if (gAndroidPreferredController[0] != '\0')
++		return joyname == nil || strncmp(joyname, gAndroidPreferredController, strlen(gAndroidPreferredController)) != 0;
++#endif
++
+ 	if (SDL_IsGameController(i))
+ 		return false;
+ 
+-	const char* joyname = SDL_JoystickNameForIndex(i);
+-
+ 	if (gSelectedJoystickName[0] != '\0'
+ 			&& strncmp(joyname, gSelectedJoystickName, strlen(gSelectedJoystickName)) == 0) {
+ 		return false;
+@@ -675,6 +959,10 @@ void _InputInitialiseJoys()
+ 	PSGLOBAL(joy1id) = -1;
+ 	PSGLOBAL(joy2id) = -1;
+ 
++#ifdef __ANDROID__
++	psAndroidSetupControllers();
++#endif
++
+ 	// Load our gamepad mappings
+ 	const char* EnvControlConfig = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
+ 
+@@ -1062,13 +1350,23 @@ void resizeCB(int width, int height) {
+ 		RwRect r;
+ 
+ 		// TODO fix artifacts of resizing with mouse
++#ifdef __ANDROID__
++		RsGlobal.maximumHeight = psAndroidScaleDimension(height);
++		RsGlobal.maximumWidth = psAndroidScaleDimension(width);
++#else
+ 		RsGlobal.maximumHeight = height;
+ 		RsGlobal.maximumWidth = width;
++#endif
+ 
+ 		r.x = 0;
+ 		r.y = 0;
++#ifdef __ANDROID__
++		r.w = psAndroidScaleDimension(width);
++		r.h = psAndroidScaleDimension(height);
++#else
+ 		r.w = width;
+ 		r.h = height;
++#endif
+ 
+ 		RsEventHandler(rsCAMERASIZE, &r);
+ 	}
+@@ -1273,6 +1571,13 @@ void inputEventHandler() {
+ 				// TODO should it be minimized/maximized/restored instead of shown/hidden?
+ 				case SDL_WINDOWEVENT_SHOWN: windowIconifyCB(false); break;
+ 				case SDL_WINDOWEVENT_HIDDEN: windowIconifyCB(true); break;
++#ifdef __ANDROID__
++				case SDL_WINDOWEVENT_MINIMIZED: windowIconifyCB(true); break;
++				case SDL_WINDOWEVENT_RESTORED: windowIconifyCB(false); break;
++				case SDL_WINDOWEVENT_SIZE_CHANGED:
++					resizeCB(event.window.data1, event.window.data2);
++					break;
++#endif
+ 			}
+ 			break;
+ 
+@@ -1285,12 +1590,62 @@ void inputEventHandler() {
+ /*
+  *****************************************************************************
+  */
++#ifdef __ANDROID__
++static bool
++psAndroidReadArguments(int *argc, char *argv[])
++{
++	int i, out = 1;
++	char *gameDir = nil, *configDir = nil;
++
++	for(i = 1; i < *argc; i++){
++		if(!strcmp(argv[i], "--game-dir") && i+1 < *argc)
++			gameDir = argv[++i];
++		else if(!strcmp(argv[i], "--config-dir") && i+1 < *argc)
++			configDir = argv[++i];
++		else if(!strcmp(argv[i], "--render-scale") && i+1 < *argc)
++			gAndroidRenderScale = atoi(argv[++i]);
++		else if(!strcmp(argv[i], "--fps-counter"))
++			gbAndroidShowFPS = true;
++		else if(!strcmp(argv[i], "--max-fps") && i+1 < *argc)
++			gAndroidMaxFPS = atoi(argv[++i]);
++		else
++			argv[out++] = argv[i];
++	}
++	argv[out] = nil;
++	*argc = out;
++
++	if(!gameDir || !configDir){
++		SDL_Log("re3: --game-dir and --config-dir are required");
++		return false;
++	}
++	strncpy(szAndroidGameDir, gameDir, sizeof(szAndroidGameDir)-1);
++	strncpy(szAndroidConfigDir, configDir, sizeof(szAndroidConfigDir)-1);
++	if(chdir(szAndroidGameDir) != 0){
++		SDL_Log("re3: cannot enter game directory %s", szAndroidGameDir);
++		return false;
++	}
++	// A stale report would otherwise be shown after a successful session
++	char path[PATH_MAX];
++	snprintf(path, sizeof(path), "%s/last_error.txt", szAndroidConfigDir);
++	remove(path);
++
++	SDL_Log("re3: game directory %s", szAndroidGameDir);
++	SDL_Log("re3: config directory %s", szAndroidConfigDir);
++	return true;
++}
++#endif
++
+ int
+ main(int argc, char *argv[])
+ {
+ 	RwV2d pos;
+ 	RwInt32 i;
+ 
++#ifdef __ANDROID__
++	if(!psAndroidReadArguments(&argc, argv))
++		return 1;
++#endif
++
+ #ifdef USE_CUSTOM_ALLOCATOR
+ 	InitMemoryMgr();
+ #endif
+@@ -1316,6 +1671,13 @@ main(int argc, char *argv[])
+ 		return FALSE;
+ 	}
+ 
++#ifdef __ANDROID__
++	if(gAndroidMaxFPS > 0)
++		RsGlobal.maxFPS = gAndroidMaxFPS;
++	else
++		FrontEndMenuManager.m_PrefsFrameLimiter = false;	// unlimited
++#endif
++
+ 	for(i=1; i<argc; i++)
+ 	{
+ 		RsEventHandler(rsPREINITCOMMANDLINE, argv[i]);
+@@ -1338,6 +1700,9 @@ main(int argc, char *argv[])
+ 	 */
+ 	if( rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams) )
+ 	{
++#ifdef __ANDROID__
++		psAndroidFatal("The selected renderer could not start. Select GLES in the launcher and try again.");
++#endif
+ 		RsEventHandler(rsTERMINATE, nil);
+ 
+ 		return 0;
+@@ -1366,8 +1731,13 @@ main(int argc, char *argv[])
+ 
+ 		r.x = 0;
+ 		r.y = 0;
++#ifdef __ANDROID__
++		r.w = psAndroidScaleDimension(RsGlobal.maximumWidth);
++		r.h = psAndroidScaleDimension(RsGlobal.maximumHeight);
++#else
+ 		r.w = RsGlobal.maximumWidth;
+ 		r.h = RsGlobal.maximumHeight;
++#endif
+ 
+ 		RsEventHandler(rsCAMERASIZE, &r);
+ 	}
+@@ -1600,7 +1970,19 @@ main(int argc, char *argv[])
+ 					case GS_FRONTEND:
+ 					{
+ 						if(!WindowIconified)
+-							RsEventHandler(rsFRONTENDIDLE, nil);
++							{
++								// Frontend frame budget: the menu otherwise renders as fast as it can.
++								struct timespec feTs0, feTs1;
++								clock_gettime(CLOCK_MONOTONIC, &feTs0);
++								RsEventHandler(rsFRONTENDIDLE, nil);
++								if (RsGlobal.maxFPS > 0) {
++									clock_gettime(CLOCK_MONOTONIC, &feTs1);
++									double spent = (feTs1.tv_sec - feTs0.tv_sec) * 1000.0 + (feTs1.tv_nsec - feTs0.tv_nsec) / 1e6;
++									double budget = 1000.0 / RsGlobal.maxFPS;
++									if (spent + 1.0 < budget)
++										SDL_Delay((Uint32)(budget - spent - 1.0));
++								}
++							}
+ 
+ #ifdef PS2_MENU
+ 						if ( !FrontEndMenuManager.m_bMenuActive || TheMemoryCard.m_bWantToLoad )
+@@ -1668,6 +2050,13 @@ main(int argc, char *argv[])
+ 						{
+ 							if (!FrontEndMenuManager.m_PrefsFrameLimiter || (1000.0f / (float)RsGlobal.maxFPS) < ms)
+ 								RsEventHandler(rsIDLE, (void *)TRUE);
++								#ifdef __ANDROID__
++								if (RwInitialised && FrontEndMenuManager.m_PrefsFrameLimiter && !((1000.0f / (float)RsGlobal.maxFPS) < ms)) {
++									// Frame early: yield instead of polling SDL in a tight loop,
++									// which otherwise burns a whole core and heats the device.
++									SDL_Delay(1);
++								}
++								#endif
+ 						}
+ 						break;
+ 					}
+@@ -1908,9 +2297,14 @@ void joysChangeCB(int jid, int event)
+ {
+ 	if (event == SDL_JOYDEVICEADDED && !IsThisJoystickBlacklisted(jid)) {
+ 		if (PSGLOBAL(joy1id) == -1) {
+-			assert(gamepad1 == nullptr);
++			// Not every device SDL reports can be opened as a game controller
++			if (gamepad1)
++				SDL_GameControllerClose(gamepad1);
+ 			gamepad1 = SDL_GameControllerOpen(jid);
+-			assert(gamepad1 != nullptr);
++			if (gamepad1 == nullptr) {
++				SDL_Log("re3: cannot open controller %s", SDL_JoystickNameForIndex(jid));
++				return;
++			}
+ #ifdef DETECT_JOYSTICK_MENU
+ 			strncpy(gSelectedJoystickName, SDL_JoystickNameForIndex(jid), sizeof(gSelectedJoystickName));
+ #endif
+@@ -1923,22 +2317,24 @@ void joysChangeCB(int jid, int event)
+ 			// Do not close the controller handle, it is done in the device remove handler (below)
+ #endif
+ 		} else if (PSGLOBAL(joy2id) == -1) {
+-			assert(gamepad2 == nullptr);
++			if (gamepad2)
++				SDL_GameControllerClose(gamepad2);
+ 			gamepad2 = SDL_GameControllerOpen(jid);
+-			assert(gamepad2 != nullptr);
++			if (gamepad2 == nullptr)
++				return;
+ 			SDL_Joystick* joy = SDL_GameControllerGetJoystick(gamepad2);
+ 			PSGLOBAL(joy2id) = SDL_JoystickInstanceID(joy);	// needed to get right ID for remove event
+ 		}
+ 
+ 	} else if (event == SDL_JOYDEVICEREMOVED) {
+ 		if (PSGLOBAL(joy1id) == jid) {
+-			assert(gamepad1 != nullptr);
+-			SDL_GameControllerClose(gamepad1);
++			if (gamepad1)
++				SDL_GameControllerClose(gamepad1);
+ 			PSGLOBAL(joy1id) = -1;
+ 			gamepad1 = nullptr;
+ 		} else if (PSGLOBAL(joy2id) == jid) {
+-			assert(gamepad2 != nullptr);
+-			SDL_GameControllerClose(gamepad2);
++			if (gamepad2)
++				SDL_GameControllerClose(gamepad2);
+ 			PSGLOBAL(joy2id) = -1;
+ 			gamepad2 = nullptr;
+ 		}
+diff --git a/src/extras/custompipes_vk.cpp b/src/extras/custompipes_vk.cpp
+new file mode 100644
+index 00000000..e39cce66
+--- /dev/null
++++ b/src/extras/custompipes_vk.cpp
+@@ -0,0 +1,372 @@
++#include "common.h"
++
++#ifdef RW_VULKAN
++#include "main.h"
++#include "RwHelper.h"
++#include "Lights.h"
++#include "Timecycle.h"
++#include "FileMgr.h"
++#include "Clock.h"
++#include "Weather.h"
++#include "TxdStore.h"
++#include "Renderer.h"
++#include "World.h"
++#include "custompipes.h"
++
++#ifdef EXTENDED_PIPELINES
++
++namespace CustomPipes {
++
++using namespace rw;
++using namespace rw::vk;
++
++static RGBA
++materialColor(uint32 flags, const RGBA &color)
++{
++	if(flags & Geometry::MODULATE)
++		return color;
++	return makeRGBA(255, 255, 255, color.alpha);
++}
++
++static void
++uploadSpecLights(EffectParams &params)
++{
++	Color specColor = SpecColor.Get();
++	params.specColor[0][0] = specColor.r;
++	params.specColor[0][1] = specColor.g;
++	params.specColor[0][2] = specColor.b;
++	params.specColor[0][3] = specColor.a;
++	V3d dir = pDirect->getFrame()->getLTM()->at;
++	params.specDir[0][0] = dir.x;
++	params.specDir[0][1] = dir.y;
++	params.specDir[0][2] = dir.z;
++	params.specDir[0][3] = Power.Get();
++	for(int i = 0; i < NUMEXTRADIRECTIONALS; i++){
++		if(pExtraDirectionals[i]->getFlags() & rw::Light::LIGHTATOMICS){
++			RGBAf color = pExtraDirectionals[i]->color;
++			params.specColor[1+i][0] = color.red;
++			params.specColor[1+i][1] = color.green;
++			params.specColor[1+i][2] = color.blue;
++			params.specColor[1+i][3] = color.alpha;
++			dir = pExtraDirectionals[i]->getFrame()->getLTM()->at;
++			params.specDir[1+i][0] = dir.x;
++			params.specDir[1+i][1] = dir.y;
++			params.specDir[1+i][2] = dir.z;
++			params.specDir[1+i][3] = Power.Get()*2.0f;
++		}
++	}
++}
++
++static void
++vehicleRenderCB(Atomic *atomic, rw::vk::InstanceDataHeader *header)
++{
++	if(VehiclePipeSwitch == VEHICLEPIPE_MATFX){
++		matFXGlobals.pipelines[rw::platform]->render(atomic);
++		return;
++	}
++
++	uint32 flags = atomic->geometry->flags;
++	setWorldMatrix(atomic->getFrame()->getLTM());
++	lightingCB(atomic);
++
++	EffectParams params = {};
++	V3d eye = engine->currentCamera->getFrame()->getLTM()->pos;
++	params.eye[0] = eye.x;
++	params.eye[1] = eye.y;
++	params.eye[2] = eye.z;
++	params.reflProps[0] = Fresnel.Get();
++	params.reflProps[1] = SpecColor.Get().a;
++	uploadSpecLights(params);
++	setTexture(1, EnvMapTex);
++	SetRenderState(SRCBLEND, BLENDONE);
++
++	InstanceData *inst = header->inst;
++	for(uint32 i = 0; i < header->numMeshes; i++){
++		Material *m = inst->material;
++		setMaterial(materialColor(flags, m->color), m->surfaceProps);
++		setTexture(0, m->texture);
++		rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
++		params.reflProps[2] = m->surfaceProps.specular * VehicleShininess;
++		params.reflProps[3] = m->surfaceProps.specular == 0.0f ? 0.0f : VehicleSpecularity;
++		setEffectParams(params);
++		drawInstWithShader(header, inst, SHADER_NEO_VEHICLE);
++		inst++;
++	}
++	setTexture(1, nil);
++	SetRenderState(SRCBLEND, BLENDSRCALPHA);
++}
++
++static bool
++hasSecondUV(rw::vk::InstanceDataHeader *header)
++{
++	for(int32 i = 0; i < header->numAttribs; i++)
++		if(header->attribDesc[i].index == ATTRIB_TEXCOORDS1)
++			return true;
++	return false;
++}
++
++static void
++worldRenderCB(Atomic *atomic, rw::vk::InstanceDataHeader *header)
++{
++	if(!LightmapEnable){
++		defaultRenderCB(atomic, header);
++		return;
++	}
++
++	uint32 flags = atomic->geometry->flags;
++	setWorldMatrix(atomic->getFrame()->getLTM());
++	lightingCB(atomic);
++
++	InstanceData *inst = header->inst;
++	for(uint32 i = 0; i < header->numMeshes; i++){
++		Material *m = inst->material;
++		EffectParams params = {};
++		uint32 shader = SHADER_DEFAULT;
++		Texture *dualtex = nil;
++		if(MatFX::getEffects(m) == MatFX::DUAL)
++			dualtex = MatFX::get(m)->getDualTexture();
++		if(dualtex && hasSecondUV(header)){
++			setTexture(1, dualtex);
++			params.lightMap[0] = params.lightMap[1] = params.lightMap[2] =
++				WorldLightmapBlend.Get()*LightmapMult;
++			shader = SHADER_NEO_WORLD;
++		}else{
++			setTexture(1, nil);
++		}
++		params.lightMap[3] = m->color.alpha/255.0f;
++		RGBA color = makeRGBA(255, 255, 255, m->color.alpha);
++		setMaterial(color, m->surfaceProps);
++		setTexture(0, m->texture);
++		rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
++		setEffectParams(params);
++		drawInstWithShader(header, inst, shader);
++		inst++;
++	}
++	setTexture(1, nil);
++}
++
++static void
++glossRenderCB(Atomic *atomic, rw::vk::InstanceDataHeader *header)
++{
++	worldRenderCB(atomic, header);
++	if(!GlossEnable)
++		return;
++
++	uint32 flags = atomic->geometry->flags;
++	EffectParams params = {};
++	V3d eye = engine->currentCamera->getFrame()->getLTM()->pos;
++	params.eye[0] = eye.x;
++	params.eye[1] = eye.y;
++	params.eye[2] = eye.z;
++	params.reflProps[0] = GlossMult;
++	setEffectParams(params);
++
++	rw::SetRenderState(VERTEXALPHA, TRUE);
++	rw::SetRenderState(SRCBLEND, BLENDONE);
++	rw::SetRenderState(DESTBLEND, BLENDONE);
++	rw::SetRenderState(ZWRITEENABLE, FALSE);
++	rw::SetRenderState(ALPHATESTFUNC, ALPHAALWAYS);
++
++	InstanceData *inst = header->inst;
++	for(uint32 i = 0; i < header->numMeshes; i++){
++		Material *m = inst->material;
++		if(m->texture){
++			Texture *tex = GetGlossTex(m);
++			if(tex){
++				setMaterial(materialColor(flags, m->color), m->surfaceProps);
++				setTexture(0, tex);
++				drawInstWithShader(header, inst, SHADER_NEO_GLOSS);
++			}
++		}
++		inst++;
++	}
++	rw::SetRenderState(ZWRITEENABLE, TRUE);
++	rw::SetRenderState(ALPHATESTFUNC, ALPHAGREATEREQUAL);
++	rw::SetRenderState(SRCBLEND, BLENDSRCALPHA);
++	rw::SetRenderState(DESTBLEND, BLENDINVSRCALPHA);
++}
++
++static void
++rimRenderCB(Atomic *atomic, rw::vk::InstanceDataHeader *header)
++{
++	if(!RimlightEnable){
++		defaultRenderCB(atomic, header);
++		return;
++	}
++
++	uint32 flags = atomic->geometry->flags;
++	setWorldMatrix(atomic->getFrame()->getLTM());
++	lightingCB(atomic);
++
++	EffectParams params = {};
++	V3d view = engine->currentCamera->getFrame()->getLTM()->at;
++	params.eye[0] = view.x;
++	params.eye[1] = view.y;
++	params.eye[2] = view.z;
++	params.rimData[0] = Offset.Get();
++	params.rimData[1] = Scale.Get();
++	params.rimData[2] = (flags & Geometry::LIGHT) ? Scaling.Get()*RimlightMult : 0.0f;
++	Color start = RampStart.Get();
++	Color end = RampEnd.Get();
++	params.rampStart[0] = start.r;
++	params.rampStart[1] = start.g;
++	params.rampStart[2] = start.b;
++	params.rampStart[3] = start.a;
++	params.rampEnd[0] = end.r;
++	params.rampEnd[1] = end.g;
++	params.rampEnd[2] = end.b;
++	params.rampEnd[3] = end.a;
++	setEffectParams(params);
++
++	InstanceData *inst = header->inst;
++	for(uint32 i = 0; i < header->numMeshes; i++){
++		Material *m = inst->material;
++		setMaterial(materialColor(flags, m->color), m->surfaceProps);
++		setTexture(0, m->texture);
++		rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
++		drawInstWithShader(header, inst, SHADER_NEO_RIM);
++		inst++;
++	}
++}
++
++static void
++rimSkinRenderCB(Atomic *atomic, rw::vk::InstanceDataHeader *header)
++{
++	if(!RimlightEnable){
++		skinRenderCB(atomic, header);
++		return;
++	}
++
++	uint32 flags = atomic->geometry->flags;
++	setWorldMatrix(atomic->getFrame()->getLTM());
++	lightingCB(atomic);
++	uploadSkinMatrices(atomic);
++
++	EffectParams params = {};
++	V3d view = engine->currentCamera->getFrame()->getLTM()->at;
++	params.eye[0] = view.x;
++	params.eye[1] = view.y;
++	params.eye[2] = view.z;
++	params.rimData[0] = Offset.Get();
++	params.rimData[1] = Scale.Get();
++	params.rimData[2] = (flags & Geometry::LIGHT) ? Scaling.Get()*RimlightMult : 0.0f;
++	Color start = RampStart.Get();
++	Color end = RampEnd.Get();
++	params.rampStart[0] = start.r;
++	params.rampStart[1] = start.g;
++	params.rampStart[2] = start.b;
++	params.rampStart[3] = start.a;
++	params.rampEnd[0] = end.r;
++	params.rampEnd[1] = end.g;
++	params.rampEnd[2] = end.b;
++	params.rampEnd[3] = end.a;
++	setEffectParams(params);
++
++	InstanceData *inst = header->inst;
++	for(uint32 i = 0; i < header->numMeshes; i++){
++		Material *m = inst->material;
++		setMaterial(materialColor(flags, m->color), m->surfaceProps);
++		setTexture(0, m->texture);
++		rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
++		drawInstWithShader(header, inst, SHADER_NEO_RIM_SKIN);
++		inst++;
++	}
++}
++
++void
++CreateVehiclePipe(void)
++{
++	if(CFileMgr::LoadFile("neo/carTweakingTable.dat", work_buff, sizeof(work_buff), "r") > 0){
++		char *fp = (char*)work_buff;
++		fp = ReadTweakValueTable(fp, Fresnel);
++		fp = ReadTweakValueTable(fp, Power);
++		fp = ReadTweakValueTable(fp, DiffColor);
++		ReadTweakValueTable(fp, SpecColor);
++	}
++	rw::vk::ObjPipeline *pipe = rw::vk::ObjPipeline::create();
++	pipe->instanceCB = defaultInstanceCB;
++	pipe->renderCB = vehicleRenderCB;
++	vehiclePipe = pipe;
++}
++
++void
++DestroyVehiclePipe(void)
++{
++	((rw::vk::ObjPipeline*)vehiclePipe)->destroy();
++	vehiclePipe = nil;
++}
++
++void
++CreateWorldPipe(void)
++{
++	if(CFileMgr::LoadFile("neo/worldTweakingTable.dat", work_buff, sizeof(work_buff), "r") > 0)
++		ReadTweakValueTable((char*)work_buff, WorldLightmapBlend);
++	rw::vk::ObjPipeline *pipe = rw::vk::ObjPipeline::create();
++	pipe->instanceCB = defaultInstanceCB;
++	pipe->renderCB = worldRenderCB;
++	worldPipe = pipe;
++}
++
++void
++DestroyWorldPipe(void)
++{
++	((rw::vk::ObjPipeline*)worldPipe)->destroy();
++	worldPipe = nil;
++}
++
++void
++CreateGlossPipe(void)
++{
++	rw::vk::ObjPipeline *pipe = rw::vk::ObjPipeline::create();
++	pipe->instanceCB = defaultInstanceCB;
++	pipe->renderCB = glossRenderCB;
++	glossPipe = pipe;
++}
++
++void
++DestroyGlossPipe(void)
++{
++	((rw::vk::ObjPipeline*)glossPipe)->destroy();
++	glossPipe = nil;
++}
++
++void
++CreateRimLightPipes(void)
++{
++	if(CFileMgr::LoadFile("neo/rimTweakingTable.dat", work_buff, sizeof(work_buff), "r") > 0){
++		char *fp = (char*)work_buff;
++		fp = ReadTweakValueTable(fp, RampStart);
++		fp = ReadTweakValueTable(fp, RampEnd);
++		fp = ReadTweakValueTable(fp, Offset);
++		fp = ReadTweakValueTable(fp, Scale);
++		ReadTweakValueTable(fp, Scaling);
++	}
++	rw::vk::ObjPipeline *pipe = rw::vk::ObjPipeline::create();
++	pipe->instanceCB = defaultInstanceCB;
++	pipe->renderCB = rimRenderCB;
++	rimPipe = pipe;
++
++	pipe = rw::vk::ObjPipeline::create();
++	pipe->instanceCB = skinInstanceCB;
++	pipe->renderCB = rimSkinRenderCB;
++	rimSkinPipe = pipe;
++}
++
++void
++DestroyRimLightPipes(void)
++{
++	((rw::vk::ObjPipeline*)rimPipe)->destroy();
++	rimPipe = nil;
++	((rw::vk::ObjPipeline*)rimSkinPipe)->destroy();
++	rimSkinPipe = nil;
++}
++
++void
++CustomPipeRegisterVK(void)
++{
++}
++
++}
++
++#endif
++#endif
