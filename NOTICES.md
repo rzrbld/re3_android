@@ -7,6 +7,7 @@
 - Input and platform integration use [SDL2](https://github.com/libsdl-org/SDL), zlib. Audio uses [OpenAL Soft](https://github.com/kcat/openal-soft), LGPL-2.0-or-later, and [mpg123](https://www.mpg123.de/), LGPL-2.1. OpenAL Soft includes [fmt](https://github.com/fmtlib/fmt) and [PFFFT](https://bitbucket.org/jpommier/pffft/).
 - The Adreno driver loader uses [libadrenotools](https://github.com/bylaws/libadrenotools) and [liblinkernsbypass](https://github.com/bylaws/liblinkernsbypass), BSD-2-Clause.
 - The launcher uses [AndroidX](https://github.com/androidx/androidx) and [Material Components for Android](https://github.com/material-components/material-components-android), Apache-2.0.
+- CI installs the Android SDK with [setup-android](https://github.com/android-actions/setup-android), MIT.
 - The live map is an Android feature inspired by [Menu Map](https://github.com/gennariarmando/menu-map). The launcher artwork credits GTAmodding and hottabxp. The RE app icon was supplied by the project owner.
 
 Exact source pins and archive checksums are in [the source bootstrap script](scripts/fetch-sources.sh). Applicable native dependency license texts are included in [the app notices](android/app/src/main/assets/third_party/). Build sources are available at the pinned upstream repositories and through the patches here.
