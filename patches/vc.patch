@@ -1828,7 +1828,7 @@ index 91aa4d37c664dae40bc3845f082f8e0df0b2d1cc..22a9239deb86c5d2dea1e083aec28a17
  {
  #ifdef LIBRW_SDL2
 diff --git a/src/skel/sdl2/sdl2.cpp b/src/skel/sdl2/sdl2.cpp
-index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041caae8de316 100644
+index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f623bdaa9d 100644
 --- a/src/skel/sdl2/sdl2.cpp
 +++ b/src/skel/sdl2/sdl2.cpp
 @@ -1,4 +1,4 @@
@@ -1845,7 +1845,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  #include <unordered_map>
  
  #include "common.h"
-@@ -89,8 +90,136 @@ void _psCreateFolder(const char *path)
+@@ -89,12 +90,147 @@ void _psCreateFolder(const char *path)
  /*
   *****************************************************************************
   */
@@ -1853,6 +1853,8 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
 +// Set from --game-dir/--config-dir before the engine starts. The config
 +// directory only holds launcher-owned files (controller_map.txt, last_error.txt).
 +static char szAndroidGameDir[PATH_MAX];
++// Leave room in the engine's 256-byte load path for the slot name.
++static char szAndroidUserFiles[256 - sizeof("/GTAVCsf9.b")];
 +static char szAndroidConfigDir[PATH_MAX];
 +// Internal render resolution as a percentage of the surface size; 100 is native.
 +static int gAndroidRenderScale = 100;
@@ -1977,12 +1979,21 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
 +
  const char *_psGetUserFilesFolder()
  {
++#ifdef __ANDROID__
++	// The engine changes its working directory while reading other assets.
++	return szAndroidUserFiles;
++#else
 +	// Same place as the desktop port: inside the game folder, so existing
 +	// saves are found and new ones stay with the game.
  	static char szUserFiles[256];
  	strcpy(szUserFiles, "userfiles");
  	_psCreateFolder(szUserFiles);
-@@ -116,9 +245,142 @@ psCameraBeginUpdate(RwCamera *camera)
+ 	return szUserFiles;
++#endif
+ }
+ 
+ /*
+@@ -116,9 +252,142 @@ psCameraBeginUpdate(RwCamera *camera)
  /*
   *****************************************************************************
   */
@@ -2125,7 +2136,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  #ifdef LEGACY_MENU_OPTIONS
  	if (FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
  #else
-@@ -547,12 +809,28 @@ psSelectDevice()
+@@ -547,12 +816,28 @@ psSelectDevice()
  			SDL_DisplayMode mode;
  			// TODO how to get displayIndex for the current display?
  			SDL_GetCurrentDisplayMode(0, &mode);
@@ -2154,7 +2165,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  		// Find the videomode that best fits what we got from the settings file
  		RwInt32 bestFsMode = -1;
  		RwInt32 bestWidth = -1;
-@@ -656,11 +934,17 @@ bool IsThisJoystickBlacklisted(int i)
+@@ -656,11 +941,17 @@ bool IsThisJoystickBlacklisted(int i)
  #ifndef DETECT_JOYSTICK_MENU
  	return false;
  #else
@@ -2174,7 +2185,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  	if (gSelectedJoystickName[0] != '\0'
  			&& strncmp(joyname, gSelectedJoystickName, strlen(gSelectedJoystickName)) == 0) {
  		return false;
-@@ -675,6 +959,10 @@ void _InputInitialiseJoys()
+@@ -675,6 +966,10 @@ void _InputInitialiseJoys()
  	PSGLOBAL(joy1id) = -1;
  	PSGLOBAL(joy2id) = -1;
  
@@ -2185,7 +2196,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  	// Load our gamepad mappings
  	const char* EnvControlConfig = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
  
-@@ -691,6 +979,14 @@ void _InputInitialiseJoys()
+@@ -691,6 +986,14 @@ void _InputInitialiseJoys()
  		}
  	}
  
@@ -2200,7 +2211,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  	// TODO SDL2 the part below seems unnecessary SDL2 (at least on Linux), remove in the future
  	/*for (int i = 0; i <= SDL_NumJoysticks(); i++) {
  		if (!IsThisJoystickBlacklisted(i)) {
-@@ -1062,13 +1358,23 @@ void resizeCB(int width, int height) {
+@@ -1062,13 +1365,23 @@ void resizeCB(int width, int height) {
  		RwRect r;
  
  		// TODO fix artifacts of resizing with mouse
@@ -2224,7 +2235,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  
  		RsEventHandler(rsCAMERASIZE, &r);
  	}
-@@ -1273,6 +1579,13 @@ void inputEventHandler() {
+@@ -1273,6 +1586,13 @@ void inputEventHandler() {
  				// TODO should it be minimized/maximized/restored instead of shown/hidden?
  				case SDL_WINDOWEVENT_SHOWN: windowIconifyCB(false); break;
  				case SDL_WINDOWEVENT_HIDDEN: windowIconifyCB(true); break;
@@ -2238,7 +2249,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  			}
  			break;
  
-@@ -1285,12 +1598,62 @@ void inputEventHandler() {
+@@ -1285,12 +1605,70 @@ void inputEventHandler() {
  /*
   *****************************************************************************
   */
@@ -2276,6 +2287,14 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
 +		SDL_Log("re3: cannot enter game directory %s", szAndroidGameDir);
 +		return false;
 +	}
++	// realpath() cannot resolve a directory that has not been created yet.
++	int n = snprintf(szAndroidUserFiles, sizeof(szAndroidUserFiles), "%s/userfiles", szAndroidGameDir);
++	if(n < 0 || (size_t)n >= sizeof(szAndroidUserFiles))
++		psAndroidFatal("The game path is too long for save files. Choose a shorter folder path.");
++	struct stat info;
++	if((mkdir(szAndroidUserFiles, 0755) != 0 && errno != EEXIST) ||
++	   stat(szAndroidUserFiles, &info) != 0 || !S_ISDIR(info.st_mode))
++		psAndroidFatal("Cannot create the userfiles folder inside the selected game folder. Check storage access and free space.");
 +	// A stale report would otherwise be shown after a successful session
 +	char path[PATH_MAX];
 +	snprintf(path, sizeof(path), "%s/last_error.txt", szAndroidConfigDir);
@@ -2301,7 +2320,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  #ifdef USE_CUSTOM_ALLOCATOR
  	InitMemoryMgr();
  #endif
-@@ -1316,6 +1679,13 @@ main(int argc, char *argv[])
+@@ -1316,6 +1694,13 @@ main(int argc, char *argv[])
  		return FALSE;
  	}
  
@@ -2315,7 +2334,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  	for(i=1; i<argc; i++)
  	{
  		RsEventHandler(rsPREINITCOMMANDLINE, argv[i]);
-@@ -1338,6 +1708,9 @@ main(int argc, char *argv[])
+@@ -1338,6 +1723,9 @@ main(int argc, char *argv[])
  	 */
  	if( rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams) )
  	{
@@ -2325,7 +2344,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  		RsEventHandler(rsTERMINATE, nil);
  
  		return 0;
-@@ -1366,8 +1739,13 @@ main(int argc, char *argv[])
+@@ -1366,8 +1754,13 @@ main(int argc, char *argv[])
  
  		r.x = 0;
  		r.y = 0;
@@ -2339,7 +2358,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  
  		RsEventHandler(rsCAMERASIZE, &r);
  	}
-@@ -1429,7 +1807,9 @@ main(int argc, char *argv[])
+@@ -1429,7 +1822,9 @@ main(int argc, char *argv[])
  		pos.x = RsGlobal.maximumWidth * 0.5f;
  		pos.y = RsGlobal.maximumHeight * 0.5f;
  
@@ -2349,7 +2368,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  
  		/*
  		* Enter the message processing loop...
-@@ -1600,7 +1980,19 @@ main(int argc, char *argv[])
+@@ -1600,7 +1995,19 @@ main(int argc, char *argv[])
  					case GS_FRONTEND:
  					{
  						if(!WindowIconified)
@@ -2370,7 +2389,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  
  #ifdef PS2_MENU
  						if ( !FrontEndMenuManager.m_bMenuActive || TheMemoryCard.m_bWantToLoad )
-@@ -1668,6 +2060,13 @@ main(int argc, char *argv[])
+@@ -1668,6 +2075,13 @@ main(int argc, char *argv[])
  						{
  							if (!FrontEndMenuManager.m_PrefsFrameLimiter || (1000.0f / (float)RsGlobal.maxFPS) < ms)
  								RsEventHandler(rsIDLE, (void *)TRUE);
@@ -2384,7 +2403,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  						}
  						break;
  					}
-@@ -1907,10 +2306,20 @@ void CapturePad(RwInt32 padID)
+@@ -1907,10 +2321,20 @@ void CapturePad(RwInt32 padID)
  void joysChangeCB(int jid, int event)
  {
  	if (event == SDL_JOYDEVICEADDED && !IsThisJoystickBlacklisted(jid)) {
@@ -2407,7 +2426,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041ca
  #ifdef DETECT_JOYSTICK_MENU
  			strncpy(gSelectedJoystickName, SDL_JoystickNameForIndex(jid), sizeof(gSelectedJoystickName));
  #endif
-@@ -1923,22 +2332,24 @@ void joysChangeCB(int jid, int event)
+@@ -1923,22 +2347,24 @@ void joysChangeCB(int jid, int event)
  			// Do not close the controller handle, it is done in the device remove handler (below)
  #endif
  		} else if (PSGLOBAL(joy2id) == -1) {
@@ -2816,3 +2835,98 @@ index 00000000..e39cce66
 +
 +#endif
 +#endif
+diff --git a/src/core/FileMgr.cpp b/src/core/FileMgr.cpp
+index 32aa404164ab9aa3e75482a1710cfe328e005caf..ad39f588f1852874a63ad8eb7137fbe1f57f3949 100644
+--- a/src/core/FileMgr.cpp
++++ b/src/core/FileMgr.cpp
+@@ -309,5 +309,5 @@ CFileMgr::CloseFile(int fd)
+ int
+ CFileMgr::GetErrorReadWrite(int fd)
+ {
+-	return myfeof(fd);
++	return myfeof(fd) || ferror(myfiles[fd].file);
+ }
+diff --git a/src/save/GenericGameStorage.cpp b/src/save/GenericGameStorage.cpp
+index b68b805a9bfac6de5c58488200e9e8d07912796e..398fd0887aad105f5013c9484a412ff26e3b4749 100644
+--- a/src/save/GenericGameStorage.cpp
++++ b/src/save/GenericGameStorage.cpp
+@@ -268,13 +268,10 @@ GenericSave(int file)
+ 		}
+ 	}
+ 	
+-	// Write checksum and close
++	// SaveSlot owns the file and checks the final flush on close.
+ 	CFileMgr::Write(file, (const char *) &CheckSum, sizeof(CheckSum));
+ 	if (CFileMgr::GetErrorReadWrite(file)) {
+ 		PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
+-		if (!CloseFile(file))
+-			PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
+-
+ 		return false;
+ 	}
+ 
+diff --git a/src/save/PCSave.cpp b/src/save/PCSave.cpp
+index a33e9d90bf5a741e6219cb92b0aa62a780c03a98..21152e4e55e191c1117d1ae10237c39215018259 100644
+--- a/src/save/PCSave.cpp
++++ b/src/save/PCSave.cpp
+@@ -19,7 +19,11 @@ C_PcSave PcSaveHelper;
+ void
+ C_PcSave::SetSaveDirectory(const char *path)
+ {
++#ifdef __ANDROID__
++	sprintf(DefaultPCSaveFileName, "%s/GTAVCsf", path);
++#else
+ 	sprintf(DefaultPCSaveFileName, "%s\\%s", path, "GTAVCsf");
++#endif
+ }
+ 
+ bool
+@@ -44,22 +48,36 @@ C_PcSave::SaveSlot(int32 slot)
+ 	MakeValidSaveName(slot);
+ 	PcSaveHelper.nErrorCode = SAVESTATUS_SUCCESSFUL;
+ 	_psGetUserFilesFolder();
++#ifdef __ANDROID__
++	// Publish only a complete save. An interrupted write leaves the old slot intact.
++	char pending[sizeof(ValidSaveName) + sizeof(".tmp")];
++	snprintf(pending, sizeof(pending), "%s.tmp", ValidSaveName);
++	int file = CFileMgr::OpenFile(pending, "wb");
++#else
+ 	int file = CFileMgr::OpenFile(ValidSaveName, "wb");
+-	if (file != 0) {
+-#ifdef MISSION_REPLAY
+-		if (!IsQuickSave)
+ #endif
+-			DoGameSpecificStuffBeforeSave();
+-		if (GenericSave(file)) {
+-			if (!!CFileMgr::CloseFile(file))
+-				nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
+-			return 0;
+-		}
+-
++	if (!file) {
++		nErrorCode = SAVESTATUS_ERR_SAVE_CREATE;
+ 		return 2;
+ 	}
+-	PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_CREATE;
+-	return false;
++#ifdef MISSION_REPLAY
++	if (!IsQuickSave)
++#endif
++		DoGameSpecificStuffBeforeSave();
++	bool saved = GenericSave(file);
++	if (CFileMgr::CloseFile(file) != 0) {
++		nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
++		saved = false;
++	}
++#ifdef __ANDROID__
++	if (saved && rename(pending, ValidSaveName) != 0) {
++		nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
++		saved = false;
++	}
++	if (!saved)
++		remove(pending);
++#endif
++	return saved ? 0 : 2;
+ }
+ 
+ bool

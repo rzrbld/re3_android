@@ -26,7 +26,7 @@ import java.util.List;
 /**
  * Runs one engine inside SDL's Android activity. The launcher starts a
  * subclass with the title id; the imported game folder becomes the engine's
- * working directory and the per-title config folder holds saves and settings.
+ * working directory. Saves live in userfiles inside that game directory.
  *
  * Each title declares its own android:process, so engine global state never
  * survives into another title. The process is ended when the engine quits

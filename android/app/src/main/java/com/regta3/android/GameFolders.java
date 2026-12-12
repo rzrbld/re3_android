@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * Locates each title's game folder and validates it. The folder is the
  * user's own installation, read in place with full storage access; nothing
- * is copied. Saves and settings live in the app's private config directory.
+ * is copied. Saves travel with the game in its userfiles directory.
  */
 public final class GameFolders {
     public static final String PREFS = "launcher";

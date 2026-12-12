@@ -9,7 +9,7 @@ An Android launcher for GTA III and Vice City. Bring your own classic PC install
 3. Open **re3 Launcher**, grant **All files access** so it can read the selected game folders, and open the game's gear menu.
 4. Choose **Select folder** and select that game's folder. When the card says **Ready**, press **Play**.
 
-Saves live in the game's `userfiles` folder. You can put existing re3 or reVC saves there.
+Each game creates `userfiles` inside the folder selected in the launcher. GTA III uses `userfiles/GTA3sf1.b` and Vice City uses `userfiles/GTAVCsf1.b` for slot 1. To move your progress, copy the whole game folder, including `userfiles`, then select the copied folder. Two installations have separate saves. If a slot is missing, check the selected path before saving again.
 
 ## Options
 
