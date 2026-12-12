@@ -1,17 +1,20 @@
 package com.regta3.android;
 
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
-import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.button.MaterialButton;
@@ -27,7 +30,6 @@ import java.util.List;
  * folder as a filesystem path.
  */
 public class FolderPickerActivity extends AppCompatActivity {
-    public static final String EXTRA_TITLE = "com.regta3.android.TITLE";
     public static final String EXTRA_PATH = "com.regta3.android.PATH";
 
     private File current;
@@ -73,10 +75,7 @@ public class FolderPickerActivity extends AppCompatActivity {
         MaterialButton storage = new MaterialButton(this, null,
                 com.google.android.material.R.attr.materialButtonOutlinedStyle);
         storage.setText(R.string.folder_storage_root);
-        storage.setOnClickListener(v -> {
-            current = Environment.getExternalStorageDirectory();
-            refresh();
-        });
+        storage.setOnClickListener(v -> chooseStorage());
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         sp.leftMargin = pad / 2;
         buttons.addView(storage, sp);
@@ -110,6 +109,39 @@ public class FolderPickerActivity extends AppCompatActivity {
 
         setContentView(root);
         refresh();
+    }
+
+    private void chooseStorage() {
+        List<File> roots = new ArrayList<>();
+        roots.add(Environment.getExternalStorageDirectory());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            StorageManager manager = getSystemService(StorageManager.class);
+            if (manager != null) {
+                for (StorageVolume volume : manager.getStorageVolumes()) {
+                    File dir = volume.getDirectory();
+                    if (dir != null && !roots.contains(dir) && dir.isDirectory() && dir.canRead()) {
+                        roots.add(dir);
+                    }
+                }
+            }
+        }
+        if (roots.size() == 1) {
+            current = roots.get(0);
+            refresh();
+            return;
+        }
+        String[] labels = new String[roots.size()];
+        for (int i = 0; i < roots.size(); i++) {
+            labels[i] = roots.get(i).getAbsolutePath();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.folder_storage_root)
+                .setItems(labels, (dialog, index) -> {
+                    current = roots.get(index);
+                    refresh();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private void refresh() {

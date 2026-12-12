@@ -72,13 +72,12 @@ public class TitleSettingsActivity extends AppCompatActivity {
                     return;
                 }
                 String path = result.getData().getStringExtra(FolderPickerActivity.EXTRA_PATH);
-                String titleId = result.getData().getStringExtra(FolderPickerActivity.EXTRA_TITLE);
-                Title t = Title.byId(titleId);
-                if (path == null || t == null) {
+                // This settings screen owns the title, even after activity recreation.
+                if (path == null || path.isEmpty() || title == null) {
                     return;
                 }
-                GameFolders.setGamePath(this, t, path);
-                GameFolders.Validation v = GameFolders.validate(new File(path), t);
+                GameFolders.setGamePath(this, title, path);
+                GameFolders.Validation v = GameFolders.validate(new File(path), title);
                 if (!v.valid) {
                     Toast.makeText(this, v.message, Toast.LENGTH_LONG).show();
                 }
@@ -175,7 +174,6 @@ public class TitleSettingsActivity extends AppCompatActivity {
         MaterialButton select = ui.button(R.string.select_folder, false, accent);
         select.setOnClickListener(v -> {
             Intent intent = new Intent(this, FolderPickerActivity.class);
-            intent.putExtra(FolderPickerActivity.EXTRA_TITLE, title.id);
             String current = GameFolders.gamePath(this, title);
             if (current != null) {
                 intent.putExtra(FolderPickerActivity.EXTRA_PATH, current);
