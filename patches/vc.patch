@@ -114,7 +114,7 @@ index c97b9c245a5b17f258f154b6452eaa4422e74e63..dadf3332d4bc182aee9117a3861135ae
  	return pos;
  }
 diff --git a/src/audio/oal/stream.cpp b/src/audio/oal/stream.cpp
-index 3789573e68be92361ff4eb4a190c1d7da2042552..e2feb82f98ab8a6c3e6913f5adb0b39134c533fa 100644
+index 3789573e68be92361ff4eb4a190c1d7da2042552..b8f07d72aad3e975f2aa869013c3f141dfcafe87 100644
 --- a/src/audio/oal/stream.cpp
 +++ b/src/audio/oal/stream.cpp
 @@ -28,6 +28,27 @@
@@ -223,6 +223,68 @@ index 3789573e68be92361ff4eb4a190c1d7da2042552..e2feb82f98ab8a6c3e6913f5adb0b391
  		if (!m_pFile) return;
  
  		fseek(m_pFile, 0, SEEK_END);
+@@ -1189,8 +1223,49 @@ void audioFileOpsThread()
+ }
+ #endif
+ 
++#if defined(__ANDROID__) && defined(PS2_AUDIO_PATHS)
++#include <dirent.h>
++#include <errno.h>
++
++// A missing PS2 track makes casepath walk the entire PC audio folder
++// twice. Check for the optional directories once per audio session.
++static bool tryMusicVB, tryCutsceneVB;
++
++static void CheckAudioDirectories()
++{
++	tryMusicVB = tryCutsceneVB = true;
++	char *path = casepath("AUDIO");
++	DIR *dir = opendir(path ? path : "AUDIO");
++	free(path);
++	if(!dir)
++		return;
++
++	bool music = false, cutscene = false;
++	for(;;){
++		errno = 0;
++		dirent *entry = readdir(dir);
++		if(!entry){
++			// On a read error keep the original per-track lookup.
++			if(errno == 0){
++				tryMusicVB = music;
++				tryCutsceneVB = cutscene;
++			}
++			break;
++		}
++		if(!strcasecmp(entry->d_name, "MUSIC"))
++			music = true;
++		if(!strcasecmp(entry->d_name, "CUTSCENE"))
++			cutscene = true;
++	}
++	closedir(dir);
++}
++#endif
++
+ void CStream::Initialise()
+ {
++#if defined(__ANDROID__) && defined(PS2_AUDIO_PATHS)
++	CheckAudioDirectories();
++#endif
+ #ifdef AUDIO_OAL_USE_MPG123
+ 	mpg123_init();
+ #endif
+@@ -1238,6 +1313,11 @@ CStream::CStream(ALuint *sources, ALuint (&buffers)[NUM_STREAMBUFFERS]) :
+ bool CStream::Open(const char* filename, uint32 overrideSampleRate)
+ {
+ 	if (IsOpened()) return false;
++#if defined(__ANDROID__) && defined(PS2_AUDIO_PATHS)
++	if((!tryMusicVB && !strncasecmp(filename, "AUDIO\\MUSIC\\", 12)) ||
++	   (!tryCutsceneVB && !strncasecmp(filename, "AUDIO\\CUTSCENE\\", 15)))
++		return false;
++#endif
+ 
+ #ifdef MULTITHREADED_AUDIO
+ 	std::unique_lock<std::mutex> lock(m_mutex);
 diff --git a/src/audio/sampman_oal.cpp b/src/audio/sampman_oal.cpp
 index 9cf308324d776c21550fae8b9dc7688a6786eaa1..920b4022e884df39d2b2f34a26d1e72c8e0ddb4e 100644
 --- a/src/audio/sampman_oal.cpp
@@ -797,10 +859,25 @@ index e319388cc7387a2a327d646fac38038d57098650..b28f7812ce87254271f7c10865ffc1a3
  	{
  		int32 i = 0;
 diff --git a/src/core/Frontend.cpp b/src/core/Frontend.cpp
-index 0c23a30d21b31220a6065046c41fce2454990d44..c6a58ffa6a9746ac51ad264a23c3f38ee21460b6 100644
+index 0c23a30d21b31220a6065046c41fce2454990d44..60cc4e6e547885aaad72a029962c96b36cc211f0 100644
 --- a/src/core/Frontend.cpp
 +++ b/src/core/Frontend.cpp
-@@ -575,7 +575,7 @@ CMenuManager::Initialise(void)
+@@ -427,12 +427,14 @@ void
+ CMenuManager::SwitchToNewScreen(int8 screen)
+ {
+ 	bMenuChangeOngoing = true;
++#ifndef __ANDROID__
+ 	DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255);
+ 	DrawBackground(true);
+ 	DoRWStuffEndOfFrame();
+ 	DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255);
+ 	DrawBackground(true);
+ 	DoRWStuffEndOfFrame();
++#endif
+ 	m_nPrevScreen = m_nCurrScreen;
+ 	m_ShowEmptyBindingError = false;
+ 	ResetHelperText();
+@@ -575,7 +577,7 @@ CMenuManager::Initialise(void)
  	m_nCurrOption = 0;
  	m_nOptionHighlightTransitionBlend = 0;
  	CentreMousePointer();
@@ -809,7 +886,7 @@ index 0c23a30d21b31220a6065046c41fce2454990d44..c6a58ffa6a9746ac51ad264a23c3f38e
  	m_bShowMouse = false;
  #else
  	m_bShowMouse = true;
-@@ -626,6 +626,11 @@ CMenuManager::Initialise(void)
+@@ -626,6 +628,11 @@ CMenuManager::Initialise(void)
  void
  CMenuManager::CentreMousePointer()
  {
@@ -821,7 +898,7 @@ index 0c23a30d21b31220a6065046c41fce2454990d44..c6a58ffa6a9746ac51ad264a23c3f38e
  	if (SCREEN_WIDTH * 0.5f != 0.0f && 0.0f != SCREEN_HEIGHT * 0.5f) {
  #if defined RW_D3D9 || defined RWLIBS
  		tagPOINT Point;
-@@ -633,7 +638,7 @@ CMenuManager::CentreMousePointer()
+@@ -633,7 +640,7 @@ CMenuManager::CentreMousePointer()
  		Point.y = SCREEN_HEIGHT / 2;
  		ClientToScreen(PSGLOBAL(window), &Point);
  		SetCursorPos(Point.x, Point.y);
@@ -830,7 +907,109 @@ index 0c23a30d21b31220a6065046c41fce2454990d44..c6a58ffa6a9746ac51ad264a23c3f38e
  #ifdef LIBRW_SDL2
  		SDL_WarpMouseInWindow(PSGLOBAL(window), SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
  #else
-@@ -4943,7 +4948,7 @@ CMenuManager::ProcessUserInput(uint8 goDown, uint8 goUp, uint8 optionSelected, u
+@@ -2312,55 +2319,9 @@ CMenuManager::DrawBackground(bool transitionCall)
+ 		CSprite2d::DrawRect(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(0, 0, 0, 255));
+ 	}
+ 
+-	if (m_nMenuFadeAlpha != 0) {
+-
+-		if (m_nMenuFadeAlpha < 255) {
+-
+-			menuBg.Translate(m_nMenuFadeAlpha);
+-			SetFrontEndRenderStates();
+-			m_aFrontEndSprites[MENUSPRITE_BACKGROUND].Draw(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(255, 255, 255, FadeIn(255)));
+-			if (m_nCurrScreen == MENUPAGE_MAP)
+-				PrintMap();
+-
+-			// Left border
+-			CSprite2d::Draw2DPolygon(SCREEN_STRETCH_X(menuBg.bottomLeft_x), SCREEN_STRETCH_Y(menuBg.bottomLeft_y), 0.0f, SCREEN_HEIGHT,
+-				SCREEN_STRETCH_X(menuBg.topLeft_x), SCREEN_STRETCH_Y(menuBg.topLeft_y), 0.0f, 0.0f, CRGBA(0, 0, 0, 255));
+-
+-			// Top border
+-			CSprite2d::Draw2DPolygon(SCREEN_STRETCH_X(menuBg.topRight_x), SCREEN_STRETCH_Y(menuBg.topRight_y), 
+-				SCREEN_STRETCH_X(menuBg.topLeft_x), SCREEN_STRETCH_Y(menuBg.topLeft_y), SCREEN_WIDTH, 0.0f, 0.0f, 0.0f, CRGBA(0, 0, 0, 255));
+-
+-			// Bottom border
+-			CSprite2d::Draw2DPolygon(SCREEN_WIDTH, SCREEN_HEIGHT, 0.0f, SCREEN_HEIGHT, SCREEN_STRETCH_X(menuBg.bottomRight_x), SCREEN_STRETCH_Y(menuBg.bottomRight_y),
+-				SCREEN_STRETCH_X(menuBg.bottomLeft_x), SCREEN_STRETCH_Y(menuBg.bottomLeft_y), CRGBA(0, 0, 0, 255));
+-
+-			// Right border
+-			CSprite2d::Draw2DPolygon(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_STRETCH_X(menuBg.bottomRight_x), SCREEN_STRETCH_Y(menuBg.bottomRight_y),
+-				SCREEN_WIDTH, 0.0f, SCREEN_STRETCH_X(menuBg.topRight_x), SCREEN_STRETCH_Y(menuBg.topRight_y), CRGBA(0, 0, 0, 255));
+-		} else {
+-			m_nMenuFadeAlpha = 255;
+-			m_firstStartCounter = 255;
+-			m_aFrontEndSprites[MENUSPRITE_BACKGROUND].Draw(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(255, 255, 255, FadeIn(255)));
+-			if (m_nCurrScreen == MENUPAGE_MAP)
+-				PrintMap();
+-
+-			// Left border
+-			CSprite2d::Draw2DPolygon(SCREEN_STRETCH_X(menuBg.bottomLeft_x), SCREEN_STRETCH_Y(menuBg.bottomLeft_y), 0.0f, SCREEN_HEIGHT,
+-				SCREEN_STRETCH_X(menuBg.topLeft_x), SCREEN_STRETCH_Y(menuBg.topLeft_y), 0.0f, 0.0f, CRGBA(0, 0, 0, 255));
+-
+-			// Top border
+-			CSprite2d::Draw2DPolygon(SCREEN_STRETCH_X(menuBg.topRight_x), SCREEN_STRETCH_Y(menuBg.topRight_y),
+-				SCREEN_STRETCH_X(menuBg.topLeft_x), SCREEN_STRETCH_Y(menuBg.topLeft_y), SCREEN_WIDTH, 0.0f, 0.0f, 0.0f, CRGBA(0, 0, 0, 255));
+-
+-			// Bottom border
+-			CSprite2d::Draw2DPolygon(SCREEN_WIDTH, SCREEN_HEIGHT, 0.0f, SCREEN_HEIGHT, SCREEN_STRETCH_X(menuBg.bottomRight_x), SCREEN_STRETCH_Y(menuBg.bottomRight_y),
+-				SCREEN_STRETCH_X(menuBg.bottomLeft_x), SCREEN_STRETCH_Y(menuBg.bottomLeft_y), CRGBA(0, 0, 0, 255));
+-
+-			// Right border
+-			CSprite2d::Draw2DPolygon(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_STRETCH_X(menuBg.bottomRight_x), SCREEN_STRETCH_Y(menuBg.bottomRight_y),
+-				SCREEN_WIDTH, 0.0f, SCREEN_STRETCH_X(menuBg.topRight_x), SCREEN_STRETCH_Y(menuBg.topRight_y), CRGBA(0, 0, 0, 255));
+-		}
+-	} else {
++	// Compute the destination borders before drawing the first frame of a page.
++	const bool newPage = m_nMenuFadeAlpha == 0;
++	if (newPage) {
+ 		menuBg.SaveCurrentCoors();
+ 		switch (m_nCurrScreen) {
+ 			case MENUPAGE_STATS:
+@@ -2439,6 +2400,42 @@ CMenuManager::DrawBackground(bool transitionCall)
+ 		menuBg.UpdateMultipliers();
+ 		if (m_firstStartCounter == 255)
+ 			m_nOptionHighlightTransitionBlend = 0;
++#ifdef __ANDROID__
++		// Switch pages immediately once the initial menu has appeared.
++		if (m_firstStartCounter == 255)
++			m_nMenuFadeAlpha = 255;
++#endif
++	}
++
++	if (m_nMenuFadeAlpha != 0) {
++
++		if (m_nMenuFadeAlpha < 255) {
++
++			menuBg.Translate(m_nMenuFadeAlpha);
++			SetFrontEndRenderStates();
++		} else {
++			m_nMenuFadeAlpha = 255;
++			m_firstStartCounter = 255;
++		}
++		m_aFrontEndSprites[MENUSPRITE_BACKGROUND].Draw(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(255, 255, 255, FadeIn(255)));
++		if (m_nCurrScreen == MENUPAGE_MAP)
++			PrintMap();
++
++		// Left border
++		CSprite2d::Draw2DPolygon(SCREEN_STRETCH_X(menuBg.bottomLeft_x), SCREEN_STRETCH_Y(menuBg.bottomLeft_y), 0.0f, SCREEN_HEIGHT,
++			SCREEN_STRETCH_X(menuBg.topLeft_x), SCREEN_STRETCH_Y(menuBg.topLeft_y), 0.0f, 0.0f, CRGBA(0, 0, 0, 255));
++
++		// Top border
++		CSprite2d::Draw2DPolygon(SCREEN_STRETCH_X(menuBg.topRight_x), SCREEN_STRETCH_Y(menuBg.topRight_y),
++			SCREEN_STRETCH_X(menuBg.topLeft_x), SCREEN_STRETCH_Y(menuBg.topLeft_y), SCREEN_WIDTH, 0.0f, 0.0f, 0.0f, CRGBA(0, 0, 0, 255));
++
++		// Bottom border
++		CSprite2d::Draw2DPolygon(SCREEN_WIDTH, SCREEN_HEIGHT, 0.0f, SCREEN_HEIGHT, SCREEN_STRETCH_X(menuBg.bottomRight_x), SCREEN_STRETCH_Y(menuBg.bottomRight_y),
++			SCREEN_STRETCH_X(menuBg.bottomLeft_x), SCREEN_STRETCH_Y(menuBg.bottomLeft_y), CRGBA(0, 0, 0, 255));
++
++		// Right border
++		CSprite2d::Draw2DPolygon(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_STRETCH_X(menuBg.bottomRight_x), SCREEN_STRETCH_Y(menuBg.bottomRight_y),
++			SCREEN_WIDTH, 0.0f, SCREEN_STRETCH_X(menuBg.topRight_x), SCREEN_STRETCH_Y(menuBg.topRight_y), CRGBA(0, 0, 0, 255));
+ 	}
+ 
+ 	static uint32 LastFade = 0;
+@@ -4943,7 +4940,7 @@ CMenuManager::ProcessUserInput(uint8 goDown, uint8 goUp, uint8 optionSelected, u
  					ControlsManager.MakeControllerActionsBlank();
  					ControlsManager.InitDefaultControlConfiguration();
  					ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
@@ -1430,20 +1609,37 @@ index cc86808fe97bb066bab173ffe14bac3a9e1b8b8f..ae7d1c0a9b0df4bb16908ef462066ae2
  	RwRenderStateSet(rwRENDERSTATEFOGENABLE, FALSE);
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
 diff --git a/src/extras/shaders/obj/neoRimSkin_vert.inc b/src/extras/shaders/obj/neoRimSkin_vert.inc
-index 01b739b207ebfbf5d7b5f7dfd2bf76adda52b6ff..fb7fb43f48df0b09f61c39f9ae4da6802bb657ac 100644
+index 01b739b207ebfbf5d7b5f7dfd2bf76adda52b6ff..e6e3c07cb2ea2af44a47c7f0f5459f38832fde3d 100644
 --- a/src/extras/shaders/obj/neoRimSkin_vert.inc
 +++ b/src/extras/shaders/obj/neoRimSkin_vert.inc
-@@ -1,5 +1,10 @@
+@@ -1,5 +1,9 @@
  const char *neoRimSkin_vert_src =
-+// Keep inside the 256 vertex uniform vectors of a baseline GLES 3.0 GPU.
 +#ifdef LIBRW_FORCE_GLES
-+"uniform mat4 u_boneMatrices[32];\n"
++"uniform vec4 u_boneMatrices[192];\n"
 +#else
  "uniform mat4 u_boneMatrices[64];\n"
 +#endif
  
  "uniform vec3 u_viewVec;\n"
  "uniform vec4 u_rampStart;\n"
+@@ -18,8 +22,17 @@ const char *neoRimSkin_vert_src =
+ "	vec3 SkinVertex = vec3(0.0, 0.0, 0.0);\n"
+ "	vec3 SkinNormal = vec3(0.0, 0.0, 0.0);\n"
+ "	for(int i = 0; i < 4; i++){\n"
++#ifdef LIBRW_FORCE_GLES
++"		if(in_weights[i] == 0.0) continue;\n"
++"		int j = 3 * min(int(in_indices[i]), 63);\n"
++"		vec4 x = u_boneMatrices[j], y = u_boneMatrices[j+1], z = u_boneMatrices[j+2];\n"
++"		vec4 p = vec4(in_pos, 1.0);\n"
++"		SkinVertex += vec3(dot(x,p), dot(y,p), dot(z,p)) * in_weights[i];\n"
++"		SkinNormal += vec3(dot(x.xyz,in_normal), dot(y.xyz,in_normal), dot(z.xyz,in_normal)) * in_weights[i];\n"
++#else
+ "		SkinVertex += (u_boneMatrices[int(in_indices[i])] * vec4(in_pos, 1.0)).xyz * in_weights[i];\n"
+ "		SkinNormal += (mat3(u_boneMatrices[int(in_indices[i])]) * in_normal) * in_weights[i];\n"
++#endif
+ "	}\n"
+ 
+ "	vec4 Vertex = u_world * vec4(SkinVertex, 1.0);\n"
 diff --git a/src/rw/RwHelper.cpp b/src/rw/RwHelper.cpp
 index 25cd2eef9c4176329ddb14215fc5ee5c3f721682..ac0fde8216c7b4b1802a919fe2ab2c777cea8814 100644
 --- a/src/rw/RwHelper.cpp

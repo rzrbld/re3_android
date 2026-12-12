@@ -1442,20 +1442,37 @@ index cc86808fe97bb066bab173ffe14bac3a9e1b8b8f..ae7d1c0a9b0df4bb16908ef462066ae2
  	RwRenderStateSet(rwRENDERSTATEFOGENABLE, FALSE);
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
 diff --git a/src/extras/shaders/obj/neoRimSkin_vert.inc b/src/extras/shaders/obj/neoRimSkin_vert.inc
-index 01b739b207ebfbf5d7b5f7dfd2bf76adda52b6ff..fb7fb43f48df0b09f61c39f9ae4da6802bb657ac 100644
+index 01b739b207ebfbf5d7b5f7dfd2bf76adda52b6ff..e6e3c07cb2ea2af44a47c7f0f5459f38832fde3d 100644
 --- a/src/extras/shaders/obj/neoRimSkin_vert.inc
 +++ b/src/extras/shaders/obj/neoRimSkin_vert.inc
-@@ -1,5 +1,10 @@
+@@ -1,5 +1,9 @@
  const char *neoRimSkin_vert_src =
-+// Keep inside the 256 vertex uniform vectors of a baseline GLES 3.0 GPU.
 +#ifdef LIBRW_FORCE_GLES
-+"uniform mat4 u_boneMatrices[32];\n"
++"uniform vec4 u_boneMatrices[192];\n"
 +#else
  "uniform mat4 u_boneMatrices[64];\n"
 +#endif
  
  "uniform vec3 u_viewVec;\n"
  "uniform vec4 u_rampStart;\n"
+@@ -18,8 +22,17 @@ const char *neoRimSkin_vert_src =
+ "	vec3 SkinVertex = vec3(0.0, 0.0, 0.0);\n"
+ "	vec3 SkinNormal = vec3(0.0, 0.0, 0.0);\n"
+ "	for(int i = 0; i < 4; i++){\n"
++#ifdef LIBRW_FORCE_GLES
++"		if(in_weights[i] == 0.0) continue;\n"
++"		int j = 3 * min(int(in_indices[i]), 63);\n"
++"		vec4 x = u_boneMatrices[j], y = u_boneMatrices[j+1], z = u_boneMatrices[j+2];\n"
++"		vec4 p = vec4(in_pos, 1.0);\n"
++"		SkinVertex += vec3(dot(x,p), dot(y,p), dot(z,p)) * in_weights[i];\n"
++"		SkinNormal += vec3(dot(x.xyz,in_normal), dot(y.xyz,in_normal), dot(z.xyz,in_normal)) * in_weights[i];\n"
++#else
+ "		SkinVertex += (u_boneMatrices[int(in_indices[i])] * vec4(in_pos, 1.0)).xyz * in_weights[i];\n"
+ "		SkinNormal += (mat3(u_boneMatrices[int(in_indices[i])]) * in_normal) * in_weights[i];\n"
++#endif
+ "	}\n"
+ 
+ "	vec4 Vertex = u_world * vec4(SkinVertex, 1.0);\n"
 diff --git a/src/rw/RwHelper.cpp b/src/rw/RwHelper.cpp
 index 3559372268e2b3b4f7d8c030c7814be1c491da7a..77fddfb274b25a060f41371c37464f6d5f80c693 100644
 --- a/src/rw/RwHelper.cpp

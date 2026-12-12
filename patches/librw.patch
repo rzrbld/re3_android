@@ -615,15 +615,60 @@ index 73c344e204d61b1a204b1fedf1f4c765f28f34a8..2cb2a80f03602699b41734421133f83d
  		return 1;
  	}
 diff --git a/src/gl/gl3skin.cpp b/src/gl/gl3skin.cpp
-index 6b69bbddd8c13b1e8a8abd85c02e4d3a8798b171..664e51d1cb64a25e62f96b83e2e718c948f15f3d 100644
+index 6b69bbddd8c13b1e8a8abd85c02e4d3a8798b171..807299a0ca95b526dfebaf7701259809623b5ad6 100644
 --- a/src/gl/gl3skin.cpp
 +++ b/src/gl/gl3skin.cpp
-@@ -337,7 +337,11 @@ skinClose(void *o, int32, int32)
+@@ -224,7 +224,7 @@ uploadSkinMatrices(Atomic *a)
+ 
+ 		assert(skin->numBones == hier->numNodes);
+ 		if(hier->flags & HAnimHierarchy::LOCALSPACEMATRICES){
+-			for(i = 0; i < hier->numNodes; i++){
++			for(i = 0; i < hier->numNodes && i < skin->numBones && i < 64; i++){
+ 				invMats[i].flags = 0;
+ 				Matrix::mult(m, &invMats[i], &hier->matrices[i]);
+ 				m++;
+@@ -232,7 +232,7 @@ uploadSkinMatrices(Atomic *a)
+ 		}else{
+ 			Matrix invAtmMat;
+ 			Matrix::invert(&invAtmMat, a->getFrame()->getLTM());
+-			for(i = 0; i < hier->numNodes; i++){
++			for(i = 0; i < hier->numNodes && i < skin->numBones && i < 64; i++){
+ 				invMats[i].flags = 0;
+ 				Matrix::mult(&tmp, &hier->matrices[i], &invAtmMat);
+ 				Matrix::mult(m, &invMats[i], &tmp);
+@@ -240,12 +240,25 @@ uploadSkinMatrices(Atomic *a)
+ 			}
+ 		}
+ 	}else{
+-		for(i = 0; i < skin->numBones; i++){
++		for(i = 0; i < skin->numBones && i < 64; i++){
+ 			m->setIdentity();
+ 			m++;
+ 		}
+ 	}
++#ifdef LIBRW_FORCE_GLES
++	// A mat4[64] consumes the entire minimum GLES vertex uniform budget.
++	// Store the three affine rows per bone, leaving 64 vectors for lighting etc.
++	static V4d rows[64*3];
++	for(i = 0; i < skin->numBones && i < 64; i++){
++		const Matrix &bone = ((Matrix*)skinMatrices)[i];
++		rows[3*i+0] = { bone.right.x, bone.up.x, bone.at.x, bone.pos.x };
++		rows[3*i+1] = { bone.right.y, bone.up.y, bone.at.y, bone.pos.y };
++		rows[3*i+2] = { bone.right.z, bone.up.z, bone.at.z, bone.pos.z };
++	}
++	setUniform(u_boneMatrices, rows);
++#else
+ 	setUniform(u_boneMatrices, skinMatrices);
++#endif
+ }
+ 
+ void
+@@ -337,7 +350,11 @@ skinClose(void *o, int32, int32)
  void
  initSkin(void)
  {
 +#ifdef LIBRW_FORCE_GLES
-+	u_boneMatrices = registerUniform("u_boneMatrices", UNIFORM_MAT4, 32);
++	u_boneMatrices = registerUniform("u_boneMatrices", UNIFORM_VEC4, 64*3);
 +#else
  	u_boneMatrices = registerUniform("u_boneMatrices", UNIFORM_MAT4, 64);
 +#endif
@@ -681,21 +726,37 @@ index 7cdb810b6e374e149ae25cbd7ae5c6d1ea87404c..66d1d1d1a93abe4c461d03b33ec28f15
  void openIm2D(void);
  void closeIm2D(void);
 diff --git a/src/gl/shaders/skin_gl.inc b/src/gl/shaders/skin_gl.inc
-index 7d1268e7580f32bb40b961ca9b803a42acd456d0..43c18a7014bc0184ba0219efea53dc257a04df1e 100644
+index 7d1268e7580f32bb40b961ca9b803a42acd456d0..f100d17eb1b5aade23b9518588a6869839fb05f5 100644
 --- a/src/gl/shaders/skin_gl.inc
 +++ b/src/gl/shaders/skin_gl.inc
-@@ -1,5 +1,11 @@
+@@ -1,5 +1,9 @@
  const char *skin_vert_src =
-+// GLES 3.0 guarantees only 256 vertex uniform vectors; 64 matrices alone
-+// would exceed that once the lighting uniforms are added.
 +#ifdef LIBRW_FORCE_GLES
-+"uniform mat4 u_boneMatrices[32];\n"
++"uniform vec4 u_boneMatrices[192];\n"
 +#else
  "uniform mat4 u_boneMatrices[64];\n"
 +#endif
  
  "VSIN(ATTRIB_POS)	vec3 in_pos;\n"
  
+@@ -13,8 +17,17 @@ const char *skin_vert_src =
+ "	vec3 SkinVertex = vec3(0.0, 0.0, 0.0);\n"
+ "	vec3 SkinNormal = vec3(0.0, 0.0, 0.0);\n"
+ "	for(int i = 0; i < 4; i++){\n"
++#ifdef LIBRW_FORCE_GLES
++"		if(in_weights[i] == 0.0) continue;\n"
++"		int j = 3 * min(int(in_indices[i]), 63);\n"
++"		vec4 x = u_boneMatrices[j], y = u_boneMatrices[j+1], z = u_boneMatrices[j+2];\n"
++"		vec4 p = vec4(in_pos, 1.0);\n"
++"		SkinVertex += vec3(dot(x,p), dot(y,p), dot(z,p)) * in_weights[i];\n"
++"		SkinNormal += vec3(dot(x.xyz,in_normal), dot(y.xyz,in_normal), dot(z.xyz,in_normal)) * in_weights[i];\n"
++#else
+ "		SkinVertex += (u_boneMatrices[int(in_indices[i])] * vec4(in_pos, 1.0)).xyz * in_weights[i];\n"
+ "		SkinNormal += (mat3(u_boneMatrices[int(in_indices[i])]) * in_normal) * in_weights[i];\n"
++#endif
+ "	}\n"
+ 
+ "	vec4 Vertex = u_world * vec4(SkinVertex, 1.0);\n"
 diff --git a/src/matfx.cpp b/src/matfx.cpp
 index c143fc170596cb55ee1da36dbf9bc3c69b2b1ecf..7519bcbac92b241a3d1d977ff6769b59963e4a1c 100644
 --- a/src/matfx.cpp
