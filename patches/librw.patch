@@ -2031,10 +2031,10 @@ index 0000000..c2e52b1
 +}
 diff --git a/src/vk/vkdevice.cpp b/src/vk/vkdevice.cpp
 new file mode 100644
-index 0000000..251cf70
+index 0000000..14bfe97
 --- /dev/null
 +++ b/src/vk/vkdevice.cpp
-@@ -0,0 +1,4536 @@
+@@ -0,0 +1,4580 @@
 +#include <stdio.h>
 +#include <stdarg.h>
 +
@@ -2363,7 +2363,7 @@ index 0000000..251cf70
 +	Target targets[MAX_TARGETS];
 +	uint32 targetCount;
 +	VkRaster *rasterList;
-+	DeferredResource *deferred;
++	DeferredResource *deferred[FRAMES_IN_FLIGHT];
 +	Raster *whiteRaster;
 +	Raster *presentRaster;
 +	Raster *sceneRaster;
@@ -2381,6 +2381,7 @@ index 0000000..251cf70
 +	uint32 frameIndex;
 +	uint32 currentImage;
 +	bool32 frameActive;
++	bool32 acquiredSuboptimal;
 +	bool32 renderPassActive;
 +	bool32 rendererReady;
 +
@@ -2909,13 +2910,32 @@ index 0000000..251cf70
 +}
 +
 +static void
-+deleteDeferredResources(void)
++recycleDescriptors(VkImageView view)
 +{
-+	while(vkGlobals.deferred){
-+		DeferredResource *r = vkGlobals.deferred;
-+		vkGlobals.deferred = r->next;
-+		if(r->view != VK_NULL_HANDLE)
++	// Keep allocated sets in the unused tail. Rewrite them only after
++	// the fence for the last frame referencing this view has signaled.
++	for(uint32 i = 0; i < vkGlobals.descriptorCount; ){
++		DescriptorEntry &entry = vkGlobals.descriptors[i];
++		if(entry.view != view){
++			i++;
++			continue;
++		}
++		VkDescriptorSet reusable = entry.set;
++		entry = vkGlobals.descriptors[--vkGlobals.descriptorCount];
++		vkGlobals.descriptors[vkGlobals.descriptorCount] = { VK_NULL_HANDLE, VK_NULL_HANDLE, reusable };
++	}
++}
++
++static void
++deleteDeferredResources(uint32 slot)
++{
++	while(vkGlobals.deferred[slot]){
++		DeferredResource *r = vkGlobals.deferred[slot];
++		vkGlobals.deferred[slot] = r->next;
++		if(r->view != VK_NULL_HANDLE){
++			recycleDescriptors(r->view);
 +			vkDestroyImageView(vkGlobals.device, r->view, nil);
++		}
 +		if(r->image != VK_NULL_HANDLE)
 +			vkDestroyImage(vkGlobals.device, r->image, nil);
 +		if(r->imageMemory != VK_NULL_HANDLE)
@@ -2936,21 +2956,20 @@ index 0000000..251cf70
 +	DeferredResource *r = (DeferredResource*)calloc(1, sizeof(DeferredResource));
 +	if(r == nil){
 +		vkDeviceWaitIdle(vkGlobals.device);
++		if(raster->view != VK_NULL_HANDLE)
++			recycleDescriptors(raster->view);
 +		destroyRasterResources(raster);
 +		return;
 +	}
 +	r->image = raster->image;
 +	r->imageMemory = raster->memory;
 +	r->view = raster->view;
-+	r->next = vkGlobals.deferred;
-+	vkGlobals.deferred = r;
++	r->next = vkGlobals.deferred[vkGlobals.frameIndex];
++	vkGlobals.deferred[vkGlobals.frameIndex] = r;
 +	raster->image = VK_NULL_HANDLE;
 +	raster->memory = VK_NULL_HANDLE;
 +	raster->view = VK_NULL_HANDLE;
 +	raster->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-+	for(uint32 i = 0; i < vkGlobals.descriptorCount; i++)
-+		if(vkGlobals.descriptors[i].view == r->view)
-+			vkGlobals.descriptors[i].view = VK_NULL_HANDLE;
 +}
 +
 +static int
@@ -3356,9 +3375,17 @@ index 0000000..251cf70
 +{
 +	Raster *raster = (Raster*)object;
 +	VkRaster *natras = getRaster(raster);
-+	destroyTargetsForRaster(raster);
++	for(uint32 i = 0; i < vkGlobals.targetCount; i++){
++		Target &target = vkGlobals.targets[i];
++		if(target.color == raster || target.depth == raster){
++			destroyTargetsForRaster(raster);
++			break;
++		}
++	}
++	if(vkGlobals.state.raster1 == raster)
++		setTexture(1, nil);
 +	if(vkGlobals.state.raster == raster)
-+		vkGlobals.state.raster = nil;
++		setTexture(0, nil);
 +	if(vkGlobals.currentTarget && (vkGlobals.currentTargetRaster == raster ||
 +	                               vkGlobals.currentTarget->depth == raster)){
 +		vkGlobals.currentTarget = nil;
@@ -3377,8 +3404,9 @@ index 0000000..251cf70
 +			deferRaster(natras);
 +		else{
 +			vkDeviceWaitIdle(vkGlobals.device);
-+			deferRaster(natras);
-+			deleteDeferredResources();
++			if(natras->view != VK_NULL_HANDLE)
++				recycleDescriptors(natras->view);
++			destroyRasterResources(natras);
 +		}
 +	}
 +	return object;
@@ -3431,14 +3459,13 @@ index 0000000..251cf70
 +	for(int32 y = 0; y < image->height; y++){
 +		uint8 *src = image->pixels + (image->height-1-y)*image->stride;
 +		uint8 *dst = pixels + y*raster->width*4;
++		if(image->depth == 32){
++			memcpy(dst, src, (size_t)image->width*4);
++			continue;
++		}
 +		for(int32 x = 0; x < image->width; x++){
 +			RGBA c = { 255, 255, 255, 255 };
-+			if(image->depth == 32){
-+				c.red = src[x*4];
-+				c.green = src[x*4+1];
-+				c.blue = src[x*4+2];
-+				c.alpha = src[x*4+3];
-+			}else if(image->depth == 24){
++			if(image->depth == 24){
 +				c.red = src[x*3];
 +				c.green = src[x*3+1];
 +				c.blue = src[x*3+2];
@@ -3943,7 +3970,8 @@ index 0000000..251cf70
 +	allocInfo.descriptorSetCount = 1;
 +	allocInfo.pSetLayouts = &vkGlobals.textureLayout;
 +	DescriptorEntry &entry = vkGlobals.descriptors[vkGlobals.descriptorCount];
-+	if(vkAllocateDescriptorSets(vkGlobals.device, &allocInfo, &entry.set) != VK_SUCCESS)
++	if(entry.set == VK_NULL_HANDLE &&
++	   vkAllocateDescriptorSets(vkGlobals.device, &allocInfo, &entry.set) != VK_SUCCESS)
 +		return VK_NULL_HANDLE;
 +	VkDescriptorImageInfo imageInfo = {};
 +	imageInfo.sampler = sampler;
@@ -4055,6 +4083,11 @@ index 0000000..251cf70
 +	key.stencilWriteMask = vkGlobals.state.stencilWriteMask;
 +	key.colorFormat = colorFormat;
 +	key.depthFormat = depthFormat;
++	// Consecutive draws often share the same full pipeline key.
++	uint32 last = vkGlobals.currentPipeline;
++	if(last < vkGlobals.pipelineCount &&
++	   memcmp(&vkGlobals.pipelines[last].key, &key, sizeof(key)) == 0)
++		return last;
 +	for(uint32 i = 0; i < vkGlobals.pipelineCount; i++){
 +		if(memcmp(&vkGlobals.pipelines[i].key, &key, sizeof(key)) == 0){
 +			vkGlobals.currentPipeline = i;
@@ -4339,12 +4372,14 @@ index 0000000..251cf70
 +	flushCache();
 +	if(!vkGlobals.renderPassActive)
 +		return 0;
++	uint32 previous = vkGlobals.currentPipeline;
 +	uint32 pipeline = getPipeline(shader, vertexMode, topology, header);
 +	if(pipeline == UINT32_MAX)
 +		return 0;
 +	VkCommandBuffer commandBuffer = vkGlobals.frames[vkGlobals.frameIndex].commandBuffer;
-+	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-+	                  vkGlobals.pipelines[pipeline].pipeline);
++	if(pipeline != previous)
++		vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
++		                  vkGlobals.pipelines[pipeline].pipeline);
 +	vkGlobals.textureSet = getTextureDescriptor(vkGlobals.state.raster, false);
 +	vkGlobals.textureSet1 = getTextureDescriptor(vkGlobals.state.raster1, true);
 +	if(vkGlobals.textureSet == VK_NULL_HANDLE || vkGlobals.textureSet1 == VK_NULL_HANDLE)
@@ -5728,7 +5763,8 @@ index 0000000..251cf70
 +		raster = raster->next;
 +	}
 +	vkGlobals.rasterList = nil;
-+	deleteDeferredResources();
++	for(uint32 slot = 0; slot < FRAMES_IN_FLIGHT; slot++)
++		deleteDeferredResources(slot);
 +	for(uint32 i = 0; i < vkGlobals.targetCount; i++){
 +		Target &target = vkGlobals.targets[i];
 +		for(uint32 j = 0; j < target.framebufferCount; j++)
@@ -5757,6 +5793,7 @@ index 0000000..251cf70
 +	vkGlobals.pipelineCount = 0;
 +	vkGlobals.samplerCount = 0;
 +	vkGlobals.descriptorCount = 0;
++	memset(vkGlobals.descriptors, 0, sizeof(vkGlobals.descriptors));
 +	vkGlobals.targetCount = 0;
 +	vkGlobals.currentTarget = nil;
 +	vkGlobals.currentTargetRaster = nil;
@@ -5831,6 +5868,10 @@ index 0000000..251cf70
 +	}
 +}
 +
++// Initialize the same input subsystems as the SDL GL backend before
++// the game enumerates controllers and applies its mappings.
++static const Uint32 sdlSubsystems = SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK;
++
 +static int
 +openDevice(EngineOpenParams *params)
 +{
@@ -5842,13 +5883,13 @@ index 0000000..251cf70
 +	vkGlobals.fullscreen = params->fullscreen;
 +	vkGlobals.windowTitle = params->windowtitle;
 +
-+	if(SDL_Init(SDL_INIT_VIDEO) != 0){
++	if(SDL_Init(sdlSubsystems) != 0){
 +		vkGlobals.openParams = {};
 +		return fail(SDL_GetError());
 +	}
 +	vkGlobals.sdlVideo = 1;
 +	if(SDL_Vulkan_LoadLibrary(nil) != 0){
-+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
++		SDL_QuitSubSystem(sdlSubsystems);
 +		vkGlobals.sdlVideo = 0;
 +		vkGlobals.openParams = {};
 +		return fail(SDL_GetError());
@@ -5903,7 +5944,7 @@ index 0000000..251cf70
 +{
 +	shutdownVulkan();
 +	if(vkGlobals.sdlVideo)
-+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
++		SDL_QuitSubSystem(sdlSubsystems);
 +	vkGlobals.sdlVideo = 0;
 +	vkGlobals.openParams = {};
 +	return 1;
@@ -5924,7 +5965,7 @@ index 0000000..251cf70
 +	if(result != VK_SUCCESS)
 +		return fail("Vulkan frame fence wait failed");
 +
-+	deleteDeferredResources();
++	deleteDeferredResources(vkGlobals.frameIndex);
 +	frame.uniform.used = 0;
 +	for(uint32 i = 0; i < IMM_COUNT; i++)
 +		frame.immediate[i].used = 0;
@@ -5948,8 +5989,11 @@ index 0000000..251cf70
 +		recoverSurface();
 +		return 0;
 +	}
-+	if(result != VK_SUCCESS)
++	if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
 +		return fail("Vulkan swapchain image acquisition failed");
++	// A suboptimal acquisition still signals imageAvailable. Consume it
++	// through submission before replacing the swapchain.
++	vkGlobals.acquiredSuboptimal = result == VK_SUBOPTIMAL_KHR;
 +	acquireRetries = 0;
 +
 +	VkCommandBufferBeginInfo beginInfo = {};
@@ -6091,7 +6135,7 @@ index 0000000..251cf70
 +		}
 +		return recreateSwapchain();
 +	}
-+	if(result == VK_SUBOPTIMAL_KHR)
++	if(result == VK_SUBOPTIMAL_KHR || (result == VK_SUCCESS && vkGlobals.acquiredSuboptimal))
 +		return recreateSwapchain();
 +	if(result == VK_ERROR_SURFACE_LOST_KHR)
 +		return recoverSurface();
@@ -6341,8 +6385,8 @@ index 0000000..251cf70
 +		if(r){
 +			r->vertexBuffer = buffer->buffer;
 +			r->bufferMemory = buffer->memory;
-+			r->next = vkGlobals.deferred;
-+			vkGlobals.deferred = r;
++			r->next = vkGlobals.deferred[vkGlobals.frameIndex];
++			vkGlobals.deferred[vkGlobals.frameIndex] = r;
 +			buffer->buffer = VK_NULL_HANDLE;
 +			buffer->memory = VK_NULL_HANDLE;
 +			buffer->mapped = nil;

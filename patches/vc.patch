@@ -687,7 +687,7 @@ index bc9129eb5ad70fad62804d385f5a405d305c8065..1420304ce5ae70aa30151981dc82eaf4
  		}
  	}
 diff --git a/src/core/ControllerConfig.cpp b/src/core/ControllerConfig.cpp
-index f3bc0898268a7c0b0edb2bb2184e06e2baa4d9b5..29c54b4545820f8fad9ab0792fe63f64283cf2a1 100644
+index f3bc0898268a7c0b0edb2bb2184e06e2baa4d9b5..7c8b8b10d559c21e4841abb94344f6a30faad597 100644
 --- a/src/core/ControllerConfig.cpp
 +++ b/src/core/ControllerConfig.cpp
 @@ -49,7 +49,7 @@ void CControllerConfigManager::MakeControllerActionsBlank()
@@ -717,6 +717,17 @@ index f3bc0898268a7c0b0edb2bb2184e06e2baa4d9b5..29c54b4545820f8fad9ab0792fe63f64
  	if (m_NewState.isGamepad) {
  		for (int32 i = 0; i < MAX_BUTTONS; i++) {
  #ifdef LIBRW_SDL2
+@@ -2876,7 +2876,9 @@ void CControllerConfigManager::UpdateJoyButtonState(int32 padnumber)
+ #endif
+ 				continue;
+ 
+-			m_aButtonStates[MapIdToButtonId(i)-1] = m_NewState.mappedButtons[i];
++			const int button = MapIdToButtonId(i);
++			if (button > 0 && button <= MAX_BUTTONS)
++				m_aButtonStates[button - 1] = m_NewState.mappedButtons[i];
+ 		}
+ 	} else {
+ 		for (int32 i = 0; i < Min(m_NewState.numButtons, MAX_BUTTONS); i++) {
 diff --git a/src/core/ControllerConfig.h b/src/core/ControllerConfig.h
 index c84f7f70e292c7eab9764bb5e6adf0bb4d727d92..bd4394d3325422df1354c9df8977825742c072eb 100644
 --- a/src/core/ControllerConfig.h
@@ -786,10 +797,31 @@ index e319388cc7387a2a327d646fac38038d57098650..b28f7812ce87254271f7c10865ffc1a3
  	{
  		int32 i = 0;
 diff --git a/src/core/Frontend.cpp b/src/core/Frontend.cpp
-index 0c23a30d21b31220a6065046c41fce2454990d44..82725ce57c8d91ab7ac3645b8973279cfb28b963 100644
+index 0c23a30d21b31220a6065046c41fce2454990d44..c6a58ffa6a9746ac51ad264a23c3f38ee21460b6 100644
 --- a/src/core/Frontend.cpp
 +++ b/src/core/Frontend.cpp
-@@ -633,7 +633,7 @@ CMenuManager::CentreMousePointer()
+@@ -575,7 +575,7 @@ CMenuManager::Initialise(void)
+ 	m_nCurrOption = 0;
+ 	m_nOptionHighlightTransitionBlend = 0;
+ 	CentreMousePointer();
+-#ifdef GTA_HANDHELD
++#if defined(GTA_HANDHELD) || defined(__ANDROID__)
+ 	m_bShowMouse = false;
+ #else
+ 	m_bShowMouse = true;
+@@ -626,6 +626,11 @@ CMenuManager::Initialise(void)
+ void
+ CMenuManager::CentreMousePointer()
+ {
++#ifdef __ANDROID__
++	// A synthetic center warp looks like a real mouse hovering over the first row.
++	FrontEndMenuManager.m_bShowMouse = false;
++	return;
++#endif
+ 	if (SCREEN_WIDTH * 0.5f != 0.0f && 0.0f != SCREEN_HEIGHT * 0.5f) {
+ #if defined RW_D3D9 || defined RWLIBS
+ 		tagPOINT Point;
+@@ -633,7 +638,7 @@ CMenuManager::CentreMousePointer()
  		Point.y = SCREEN_HEIGHT / 2;
  		ClientToScreen(PSGLOBAL(window), &Point);
  		SetCursorPos(Point.x, Point.y);
@@ -798,7 +830,7 @@ index 0c23a30d21b31220a6065046c41fce2454990d44..82725ce57c8d91ab7ac3645b8973279c
  #ifdef LIBRW_SDL2
  		SDL_WarpMouseInWindow(PSGLOBAL(window), SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
  #else
-@@ -4943,7 +4943,7 @@ CMenuManager::ProcessUserInput(uint8 goDown, uint8 goUp, uint8 optionSelected, u
+@@ -4943,7 +4948,7 @@ CMenuManager::ProcessUserInput(uint8 goDown, uint8 goUp, uint8 optionSelected, u
  					ControlsManager.MakeControllerActionsBlank();
  					ControlsManager.InitDefaultControlConfiguration();
  					ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
@@ -1600,7 +1632,7 @@ index 91aa4d37c664dae40bc3845f082f8e0df0b2d1cc..22a9239deb86c5d2dea1e083aec28a17
  {
  #ifdef LIBRW_SDL2
 diff --git a/src/skel/sdl2/sdl2.cpp b/src/skel/sdl2/sdl2.cpp
-index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab70418931eb7d 100644
+index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ae33a5702e4aa12605d4843d790041caae8de316 100644
 --- a/src/skel/sdl2/sdl2.cpp
 +++ b/src/skel/sdl2/sdl2.cpp
 @@ -1,4 +1,4 @@
@@ -1957,7 +1989,22 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  	// Load our gamepad mappings
  	const char* EnvControlConfig = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
  
-@@ -1062,13 +1350,23 @@ void resizeCB(int width, int height) {
+@@ -691,6 +979,14 @@ void _InputInitialiseJoys()
+ 		}
+ 	}
+ 
++#ifdef __ANDROID__
++	// The controller may predate the SDL window. Open it after applying the
++	// launcher mappings, without waiting for a queued device-added event.
++	for (int i = 0; i < SDL_NumJoysticks() && PSGLOBAL(joy2id) == -1; ++i)
++		if (SDL_IsGameController(i))
++			joysChangeCB(i, SDL_JOYDEVICEADDED);
++#endif
++
+ 	// TODO SDL2 the part below seems unnecessary SDL2 (at least on Linux), remove in the future
+ 	/*for (int i = 0; i <= SDL_NumJoysticks(); i++) {
+ 		if (!IsThisJoystickBlacklisted(i)) {
+@@ -1062,13 +1358,23 @@ void resizeCB(int width, int height) {
  		RwRect r;
  
  		// TODO fix artifacts of resizing with mouse
@@ -1981,7 +2028,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  
  		RsEventHandler(rsCAMERASIZE, &r);
  	}
-@@ -1273,6 +1571,13 @@ void inputEventHandler() {
+@@ -1273,6 +1579,13 @@ void inputEventHandler() {
  				// TODO should it be minimized/maximized/restored instead of shown/hidden?
  				case SDL_WINDOWEVENT_SHOWN: windowIconifyCB(false); break;
  				case SDL_WINDOWEVENT_HIDDEN: windowIconifyCB(true); break;
@@ -1995,7 +2042,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  			}
  			break;
  
-@@ -1285,12 +1590,62 @@ void inputEventHandler() {
+@@ -1285,12 +1598,62 @@ void inputEventHandler() {
  /*
   *****************************************************************************
   */
@@ -2058,7 +2105,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  #ifdef USE_CUSTOM_ALLOCATOR
  	InitMemoryMgr();
  #endif
-@@ -1316,6 +1671,13 @@ main(int argc, char *argv[])
+@@ -1316,6 +1679,13 @@ main(int argc, char *argv[])
  		return FALSE;
  	}
  
@@ -2072,7 +2119,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  	for(i=1; i<argc; i++)
  	{
  		RsEventHandler(rsPREINITCOMMANDLINE, argv[i]);
-@@ -1338,6 +1700,9 @@ main(int argc, char *argv[])
+@@ -1338,6 +1708,9 @@ main(int argc, char *argv[])
  	 */
  	if( rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams) )
  	{
@@ -2082,7 +2129,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  		RsEventHandler(rsTERMINATE, nil);
  
  		return 0;
-@@ -1366,8 +1731,13 @@ main(int argc, char *argv[])
+@@ -1366,8 +1739,13 @@ main(int argc, char *argv[])
  
  		r.x = 0;
  		r.y = 0;
@@ -2096,7 +2143,17 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  
  		RsEventHandler(rsCAMERASIZE, &r);
  	}
-@@ -1600,7 +1970,19 @@ main(int argc, char *argv[])
+@@ -1429,7 +1807,9 @@ main(int argc, char *argv[])
+ 		pos.x = RsGlobal.maximumWidth * 0.5f;
+ 		pos.y = RsGlobal.maximumHeight * 0.5f;
+ 
++#ifndef __ANDROID__
+ 		RsMouseSetPos(&pos);
++#endif
+ 
+ 		/*
+ 		* Enter the message processing loop...
+@@ -1600,7 +1980,19 @@ main(int argc, char *argv[])
  					case GS_FRONTEND:
  					{
  						if(!WindowIconified)
@@ -2117,7 +2174,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  
  #ifdef PS2_MENU
  						if ( !FrontEndMenuManager.m_bMenuActive || TheMemoryCard.m_bWantToLoad )
-@@ -1668,6 +2050,13 @@ main(int argc, char *argv[])
+@@ -1668,6 +2060,13 @@ main(int argc, char *argv[])
  						{
  							if (!FrontEndMenuManager.m_PrefsFrameLimiter || (1000.0f / (float)RsGlobal.maxFPS) < ms)
  								RsEventHandler(rsIDLE, (void *)TRUE);
@@ -2131,9 +2188,15 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  						}
  						break;
  					}
-@@ -1908,9 +2297,14 @@ void joysChangeCB(int jid, int event)
+@@ -1907,10 +2306,20 @@ void CapturePad(RwInt32 padID)
+ void joysChangeCB(int jid, int event)
  {
  	if (event == SDL_JOYDEVICEADDED && !IsThisJoystickBlacklisted(jid)) {
++#ifdef __ANDROID__
++		const SDL_JoystickID instance = SDL_JoystickGetDeviceInstanceID(jid);
++		if (instance < 0 || instance == PSGLOBAL(joy1id) || instance == PSGLOBAL(joy2id))
++			return;
++#endif
  		if (PSGLOBAL(joy1id) == -1) {
 -			assert(gamepad1 == nullptr);
 +			// Not every device SDL reports can be opened as a game controller
@@ -2148,7 +2211,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..c6c3bc0f4607d27518f54ac0b5ab7041
  #ifdef DETECT_JOYSTICK_MENU
  			strncpy(gSelectedJoystickName, SDL_JoystickNameForIndex(jid), sizeof(gSelectedJoystickName));
  #endif
-@@ -1923,22 +2317,24 @@ void joysChangeCB(int jid, int event)
+@@ -1923,22 +2332,24 @@ void joysChangeCB(int jid, int event)
  			// Do not close the controller handle, it is done in the device remove handler (below)
  #endif
  		} else if (PSGLOBAL(joy2id) == -1) {

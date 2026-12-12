@@ -7,6 +7,9 @@ import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
 import android.view.Display;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -14,6 +17,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -107,6 +111,73 @@ public abstract class GameActivity extends SDLActivity {
     protected void onResume() {
         super.onResume();
         hideSystemBars();
+        gameResumed = true;
+        getWindow().getDecorView().post(this::restoreControllerFocus);
+    }
+
+    private boolean gameResumed;
+
+    @Override
+    protected void onPause() {
+        gameResumed = false;
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            restoreControllerFocus();
+        }
+    }
+
+    // SDL can remain RESUMED across a window focus change on multi-display
+    // devices. In that case its surface resume callback does not run again.
+    private void restoreControllerFocus() {
+        View surface = mSurface;
+        if (!gameResumed || surface == null || mScreenKeyboardShown
+                || !surface.hasWindowFocus() || !surface.isShown() || isFinishing()) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && surface.isAttachedToWindow()) {
+            surface.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
+        }
+        if (surface.isFocused()) {
+            return;
+        }
+        View focused = getCurrentFocus();
+        if (focused == null || focused == getWindow().getDecorView() || focused == mLayout) {
+            surface.requestFocus();
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // Repair focus before dispatch so the first press reaches SDL exactly once.
+        if (event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+                || event.isFromSource(InputDevice.SOURCE_DPAD)
+                || KeyEvent.isGamepadButton(event.getKeyCode())) {
+            restoreControllerFocus();
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        // The Retroid sends both sticks and D-pad hats as joystick motion.
+        // Route that stream once, without requiring a key to navigate the view tree.
+        if (event.isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK)
+                && event.getActionMasked() == MotionEvent.ACTION_MOVE
+                && gameResumed && !mBrokenLibraries && !mScreenKeyboardShown
+                && mSurface != null && mSurface.hasWindowFocus() && mSurface.isShown()) {
+            if (!mSurface.isFocused()) {
+                restoreControllerFocus();
+            }
+            if (mSurface.isFocused()) {
+                return SDLControllerManager.handleJoystickMotionEvent(event);
+            }
+        }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override
