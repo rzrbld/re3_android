@@ -35,6 +35,18 @@ Each game creates `userfiles` inside the folder selected in the launcher. The fi
 | Retroid Pocket Duo Lite, Android 15, Adreno 610 | GTA III and Vice City on OpenGL ES and Vulkan (Alpha). Live map, touch waypoints, and local driver import and recovery. |
 | Retroid Pocket Duo, Android 16 | GTA III and Vice City menus on OpenGL ES. SA gameplay and live map on the second screen. |
 
+## Engine sources
+
+The GTAmodding team created **re3** and **reVC**. Our Android ports build on the SDL2 branches of [nosro1/re3](https://github.com/nosro1/re3). We also used the [hottabxp/re3 mirror](https://github.com/hottabxp/re3) as a reference for the original engine history.
+
+| Game | Engine | Upstream source |
+| --- | --- | --- |
+| GTA III | re3 | [nosro1/re3 · `sdl2`](https://github.com/nosro1/re3/tree/sdl2) |
+| Vice City | reVC | [nosro1/re3 · `miami-sdl2`](https://github.com/nosro1/re3/tree/miami-sdl2) |
+| San Andreas | re3:SA | [Almamu/sa_modern](https://github.com/Almamu/sa_modern) |
+
+The [build script](scripts/fetch-sources.sh) fetches specific commits and applies the [Android patches](patches/).
+
 ## Build locally
 
 Use Linux x86-64, JDK 17, Gradle 8.7, Python 3, Git, and the Android SDK command-line tools. Set `ANDROID_HOME` to your SDK directory and install the pinned SDK packages.
@@ -47,4 +59,4 @@ cd re3_android
 adb install -r android/app/build/outputs/apk/release/app-release.apk
 ```
 
-The build script fetches the pinned build sources. If a previous build has a different recipe, move the generated `work/` aside and rerun the script. For a local test build it uses your Android debug key. For release signing and source credits, see [Notices](NOTICES.md).
+If a previous build has a different recipe, move the generated `work/` aside and rerun the script. Local test builds use your Android debug key. For release signing and source credits, see [Notices](NOTICES.md).
