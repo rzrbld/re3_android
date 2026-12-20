@@ -2,6 +2,8 @@
 
 An Android launcher for GTA III, Vice City and San Andreas (experimental). Bring your own classic PC installation of each game. Game data and drivers are supplied by the player.
 
+![re3 Launcher on a Retroid Pocket Duo with GTA III, Vice City and San Andreas ready to play](docs/launcher.webp)
+
 ## Play
 
 1. Install the APK from [Releases](https://github.com/rzrbld/re3_android/releases) or build it below.

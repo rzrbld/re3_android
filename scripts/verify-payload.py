@@ -20,6 +20,7 @@ ARTWORK = {
 }
 ROOT_FILES = {
     ".gitignore", ".github/workflows/android.yml", "README.md", "NOTICES.md",
+    "docs/launcher.webp",
     "android/build.gradle", "android/settings.gradle", "android/gradle.properties",
     "android/app/build.gradle", "android/app/proguard-rules.pro",
     MAIN + "AndroidManifest.xml",
