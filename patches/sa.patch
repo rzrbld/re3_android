@@ -1,0 +1,710 @@
+diff --git a/port/linux/CMakeLists.txt b/port/linux/CMakeLists.txt
+index f239e04..128ecad 100644
+--- a/port/linux/CMakeLists.txt
++++ b/port/linux/CMakeLists.txt
+@@ -16,6 +16,9 @@
+ #   cmake -S port/linux -B build/macos && cmake --build build/macos     (build/macos/gtasa-pc.app)
+ cmake_minimum_required(VERSION 3.16)
+ project(gtasa-linux C CXX)
++if(ANDROID)
++  cmake_policy(SET CMP0126 NEW)
++endif()
+ 
+ get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
+ 
+@@ -88,6 +91,9 @@ if(APPLE)
+ endif()
+ 
+ # Ogg Vorbis for AEVorbisDecoder and the stream thread: the system's (i386) libvorbisfile
++if(ANDROID)
++  include(android.cmake)
++endif()
+ find_package(PkgConfig)
+ if(PKG_CONFIG_FOUND)
+   # and ogg's headers, which vorbis/codec.h includes (vorbis.pc has ogg as a private requirement only, so pkg-config's
+@@ -533,6 +539,12 @@ if(NOT VORBISFILE_FOUND)
+   # no (i386) libvorbisfile: PC's Vorbis streams open as failed until it's there (docs/linux-port.md#dependencies)
+   list(APPEND PLATFORM_SOURCES stubs/vorbis_null.c)
+ endif()
++if(ANDROID)
++  # Android owns crash reports and process lifetime.
++  list(REMOVE_ITEM PLATFORM_SOURCES platform/crash_report.cpp platform/crash_notice.cpp platform/hang_watchdog.cpp)
++  list(APPEND PLATFORM_SOURCES platform/android.cpp platform/android_map.cpp)
++  set_property(SOURCE platform/android_map.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++11 ${GAME_CXX_OPTIONS})
++endif()
+ add_library(gtasa_platform OBJECT ${PLATFORM_SOURCES})
+ # the build's git description for the crash and hang reports (#5619): the tag, the commits since and the commit, at the
+ # configure (a build folder that's built again without one keeps its first)
+@@ -604,8 +616,15 @@ if((FFMPEG_FOUND OR USERTRACKS_FFMPEG) AND NOT APPLE)
+ endif()
+ 
+ # The game: every port unit, RenderWare, the libraries and the platform layer
+-add_executable(gta_sa $<TARGET_OBJECTS:gtasa_game> $<TARGET_OBJECTS:gtasa_renderware>
++set(SA_OBJECTS $<TARGET_OBJECTS:gtasa_game> $<TARGET_OBJECTS:gtasa_renderware>
+                $<TARGET_OBJECTS:gtasa_thirdparty> $<TARGET_OBJECTS:gtasa_platform> ${RENDERER_OBJECTS})
++if(ANDROID)
++  add_library(gta_sa SHARED ${SA_OBJECTS})
++  target_link_libraries(gta_sa PRIVATE gtasa_port_flags gtasa_glad SDL2 OpenAL log m dl)
++  set_target_properties(gta_sa PROPERTIES OUTPUT_NAME re3sa CXX_STANDARD 11)
++  return()
++endif()
++add_executable(gta_sa ${SA_OBJECTS})
+ set_target_properties(gta_sa PROPERTIES LINKER_LANGUAGE CXX)
+ # gtasamf, the modding framework, built into the game (thirdparty/gtasamf, a submodule at a recorded revision): main
+ # starts and stops it (platform/osw_linux.cpp). Its own target, with its own C++ standard, built for this port's arch
+diff --git a/port/linux/android.cmake b/port/linux/android.cmake
+new file mode 100644
+index 0000000..f0d100e
+--- /dev/null
++++ b/port/linux/android.cmake
+@@ -0,0 +1,27 @@
++# Use the launcher's SDL/OpenAL and the bundled Xiph sources. No desktop
++# pkg-config libraries, user-track decoder, movie player or native mods.
++set(CMAKE_CXX_STANDARD 98)
++set(GTASA_PORT_MOVIES null)
++set(GTASA_PORT_USERTRACKS null)
++set(GTASA_PORT_VULKAN off)
++set(SDL2_FOUND TRUE)
++set(OPENAL_FOUND TRUE)
++set(VORBISFILE_FOUND TRUE)
++add_library(PkgConfig::SDL2 ALIAS SDL2)
++add_library(PkgConfig::OPENAL ALIAS OpenAL)
++set(OGG_DIR ${ROOT}/thirdparty/libogg-1.3.6)
++set(VORBIS_DIR ${ROOT}/thirdparty/libvorbis-1.3.7)
++file(GLOB VORBIS_SRC ${VORBIS_DIR}/lib/*.c)
++file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ogg)
++file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/ogg/config_types.h "#include <stdint.h>
++typedef int16_t ogg_int16_t;
++typedef uint16_t ogg_uint16_t;
++typedef int32_t ogg_int32_t;
++typedef uint32_t ogg_uint32_t;
++typedef int64_t ogg_int64_t;
++typedef uint64_t ogg_uint64_t;
++")
++add_library(sa_vorbis STATIC ${VORBIS_SRC} ${OGG_DIR}/src/bitwise.c ${OGG_DIR}/src/framing.c)
++target_include_directories(sa_vorbis PRIVATE ${VORBIS_DIR}/lib
++    PUBLIC ${VORBIS_DIR}/include ${OGG_DIR}/include ${CMAKE_CURRENT_BINARY_DIR})
++add_library(PkgConfig::VORBISFILE ALIAS sa_vorbis)
+diff --git a/port/linux/platform/android.cpp b/port/linux/platform/android.cpp
+new file mode 100644
+index 0000000..d323c4c
+--- /dev/null
++++ b/port/linux/platform/android.cpp
+@@ -0,0 +1,38 @@
++#include "platform.h"
++#include <SDL.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++// Android's process manager handles hangs and native crashes.
++void PortHangBeat() {}
++void PortHangWaitForUser(bool) {}
++
++int PortAndroidMain(int argc, char **argv);
++
++extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char **argv)
++{
++    // SaActivity supplies the data root and the app-private per-title folder.
++    if (argc != 3 || !argv[1][0] || !argv[2][0])
++        return 1;
++    setenv("GTASA_DATA", argv[1], 1);
++    setenv("GTASA_USER_DIR", argv[2], 1);
++    setenv("HOME", argv[2], 1);
++    setenv("GTASA_PORT_SELECT", "skip", 1);
++    char *args[] = {argv[0], NULL};
++    int status = PortAndroidMain(1, args);
++    if (status) {
++        std::string path = std::string(argv[2]) + "/last_error.txt";
++        FILE *report = fopen(path.c_str(), "w");
++        if (report) {
++            fprintf(report, "Check the San Andreas PC 1.0 data folder and GLES support. %s", SDL_GetError());
++            fclose(report);
++        }
++    }
++    return status;
++}
++
++void PortWaitNote(const char *, const void *) {}
++void PortDescribeAddress(const void *address, char *text, unsigned size)
++{
++    snprintf(text, size, "%p", address);
++}
+diff --git a/port/linux/platform/android_map.cpp b/port/linux/platform/android_map.cpp
+new file mode 100644
+index 0000000..90b62e9
+--- /dev/null
++++ b/port/linux/platform/android_map.cpp
+@@ -0,0 +1,155 @@
++// The game thread owns both the radar traces and the pause menu's waypoint.
++// Android exchanges plain snapshots and requests through SecondaryMap.
++#include "SecondaryMap.h"
++#include "FrontEnd/Radar.h"
++#include "FrontEnd/hud.h"
++#include "FrontEnd/Frontend.h"
++#include "Core/World.h"
++#include "Core/player.h"
++#include "Core/zones.h"
++#include "Control/entryexits.h"
++#include "Control/script.h"
++#include "Control/pickups.h"
++#include "Core/Pools.h"
++#include "Objects/Object.h"
++#include "Objects/CutsceneObject.h"
++#include "Peds/copped.h"
++#include "Peds/PlayerPed.h"
++#include "Vehicles/Vehicle.h"
++#include <stdio.h>
++
++extern sFilename RadarBlipSpriteFilenames[MAX_RADAR_SPRITE_BLIPS];
++
++namespace {
++using namespace SecondaryMap;
++
++int WaypointIndex()
++{
++    int handle = FrontEndMenuManager.m_field2c;
++    if (!handle || (handle & BLIP_INDEX_MASK) >= NUM_RADAR_TRACES)
++        return -1;
++    int index = CRadar::GetActualBlipArrayIndex(handle);
++    return index >= 0 && CRadar::ms_RadarTrace[index].nBlipSprite == RADAR_SPRITE_WAYPOINT ? index : -1;
++}
++
++void ApplyWaypoint(const WaypointRequest &request)
++{
++    if (request.action == WaypointAction::None)
++        return;
++    int32 &handle = FrontEndMenuManager.m_field2c;
++    int slot = WaypointIndex();
++    if (request.action == WaypointAction::Clear) {
++        if (slot >= 0)
++            CRadar::ClearBlip(handle);
++        handle = 0;
++        return;
++    }
++    if (!(request.x >= -RADAR_MAP_HALF_WIDTH && request.x <= RADAR_MAP_HALF_WIDTH &&
++          request.y >= -RADAR_MAP_HALF_WIDTH && request.y <= RADAR_MAP_HALF_WIDTH))
++        return;
++    CVector point(request.x, request.y, 0.0f);
++    if (slot >= 0) {
++        CRadar::ms_RadarTrace[slot].position = point;
++        return;
++    }
++    char name[] = "CODEWAY";
++    handle = CRadar::SetCoordBlip(BLIPTYPE_COORDS, point, 0, BLIPDISPLAY_BLIPONLY, name);
++    if (handle == -1)
++        handle = 0;
++    else
++        CRadar::SetBlipSprite(handle, RADAR_SPRITE_WAYPOINT);
++}
++
++bool MarkerPosition(const sRadarTrace &trace, CVector &position)
++{
++    CEntity *entity = NULL;
++    switch (trace.BlipType) {
++    case BLIPTYPE_COORDS:
++    case BLIPTYPE_CONTACT:
++        position = trace.position;
++        return true;
++    case BLIPTYPE_CAR:
++        entity = CPools::GetVehiclePool().GetAt(trace.PoolIndex);
++        break;
++    case BLIPTYPE_CHAR: {
++        CPed *ped = CPools::GetPedPool().GetAt(trace.PoolIndex);
++        if (!ped) return false;
++        entity = ped;
++        if (ped->m_nPedFlags.bInVehicle)
++            entity = ped->m_pMyVehicle;
++        break;
++    }
++    case BLIPTYPE_OBJECT:
++        entity = CPools::GetObjectPool().GetAt(trace.PoolIndex);
++        break;
++    case BLIPTYPE_PICKUP: {
++        int index = CPickups::GetActualPickupIndex(trace.PoolIndex);
++        if (index < 0) return false;
++        position = CPickups::aPickUps[index].GetCoors();
++        return true;
++    }
++    case BLIPTYPE_SEARCHLIGHT: {
++        int index = CTheScripts::GetActualScriptThingIndex(trace.PoolIndex, SCRIPT_THING_SEARCHLIGHT);
++        if (index < 0) return false;
++        position = CTheScripts::ScriptSearchLightArray[index].SearchLightPointAt;
++        return true;
++    }
++    default:
++        return false;
++    }
++    if (!entity) return false;
++    position = entity->GetPosition();
++    if (entity->GetIsTypePed()) {
++        CEntryExit *exit = static_cast<CPed *>(entity)->m_pLastEntryExit;
++        if (exit) exit->GetPositionRelativeToOutsideWorld(position);
++    }
++    return true;
++}
++}
++
++void PortAndroidMap(bool playing)
++{
++    if (!SecondaryMap::shouldPublish())
++        return;
++    Snapshot snapshot = {};
++    snapshot.waypointIndex = -1;
++    WaypointRequest request = takeWaypointRequest();
++    if (!playing || !FindPlayerPed(0) || CTheScripts::bPlayerIsOffTheMap || CTheScripts::HideAllFrontEndMapBlips) {
++        snapshot.count = -1;
++        publish(snapshot);
++        return;
++    }
++    ApplyWaypoint(request);
++    int waypoint = WaypointIndex();
++    CVector player = FindPlayerCentreOfWorldForMap(0);
++    snapshot.x = player.x;
++    snapshot.y = player.y;
++    snapshot.heading = -FindPlayerHeading(0);
++    static_assert(NUM_RADAR_TRACES <= MaxMarkers, "Snapshot must fit all blips");
++    for (int i = 0; i < NUM_RADAR_TRACES; ++i) {
++        const sRadarTrace &trace = CRadar::ms_RadarTrace[i];
++        if (!trace.bTrackingBlip || (trace.nBlipDisplayFlag != BLIPDISPLAY_BLIPONLY &&
++                                     trace.nBlipDisplayFlag != BLIPDISPLAY_BOTH))
++            continue;
++        if (i != waypoint && !CRadar::DisplayThisBlip(trace.nBlipSprite, BLIP_DISPLAY_BY_LEGEND))
++            continue;
++        CVector position;
++        if (!MarkerPosition(trace, position))
++            continue;
++        if (trace.pEntryExit)
++            trace.pEntryExit->GetPositionRelativeToOutsideWorld(position);
++        if (trace.bShortRange && CTheZones::ZonesRevealed < MAP_ZONES_REVEALED_FOR_ALL_BLIPS &&
++            !CTheZones::GetCurrentZoneLockedOrUnlocked(position.x, position.y))
++            continue;
++        if (i == waypoint)
++            snapshot.waypointIndex = snapshot.count;
++        Marker &marker = snapshot.markers[snapshot.count++];
++        marker.x = position.x;
++        marker.y = position.y;
++        marker.color = 0xff000000u | (CRadar::GetRadarTraceColour(trace.nColour, trace.bBright, trace.bFriendly) >> 8);
++        int sprite = trace.nBlipSprite;
++        if (sprite > 0 && sprite < MAX_RADAR_SPRITE_BLIPS)
++            snprintf(marker.icon, sizeof(marker.icon), "%s", RadarBlipSpriteFilenames[sprite].pBitmapFileName);
++    }
++    publish(snapshot);
++}
+diff --git a/port/linux/platform/osw_linux.cpp b/port/linux/platform/osw_linux.cpp
+index 1151fc9..79925c6 100644
+--- a/port/linux/platform/osw_linux.cpp
++++ b/port/linux/platform/osw_linux.cpp
+@@ -53,7 +53,9 @@
+ #include "Core/Stats.h"
+ #include "Control/script.h"
+ #include "Control/cheat.h"
++#ifndef __ANDROID__
+ #include "gtasamf/embed.h"
++#endif
+ #ifndef GTASA_VERSION
+ #define GTASA_VERSION "unknown"
+ #endif
+@@ -499,7 +501,16 @@ RwBool psInitialize()
+     RsGlobal.ps = &PsGlobal;
+ 
+     CFileMgr::Initialise();
++#ifdef __ANDROID__
++    // Keep settings and cache private. All slot operations use this prefix,
++    // including the file search in PopulateSlotInfo. The root ends in a
++    // separator and already uses the port's short alias for long paths.
++    InitUserDirectories();
++    const std::string saves = std::string(CFileMgr::GetRootDirectory()) + "userfiles";
++    C_PcSave::SetSaveDirectory(saves.c_str());
++#else
+     C_PcSave::SetSaveDirectory(InitUserDirectories());
++#endif
+     InitialiseLanguage();
+ 
+     gGameState = GS_START_UP;
+@@ -1275,6 +1286,13 @@ long DInput_InitMouseDevice(bool exclusive)
+ 
+ int CapturePad(unsigned int padID)
+ {
++#ifdef __ANDROID__
++    extern float PortAndroidDeadzone(unsigned, bool);
++    const float leftDeadzone = PortAndroidDeadzone(padID, false);
++    const float rightDeadzone = PortAndroidDeadzone(padID, true);
++#else
++    const float leftDeadzone = 0.3f, rightDeadzone = 0.3f;
++#endif
+     DIJOYSTATE2 state;
+     LPDIRECTINPUTDEVICE8A *pad = NULL;
+     HRESULT hr;
+@@ -1370,7 +1388,7 @@ int CapturePad(unsigned int padID)
+ 
+     CPad *pPad = CPad::GetPad(padID);
+ 
+-    if (fabs(padX1) > 0.3f)
++    if (fabs(padX1) > leftDeadzone)
+     {
+         if (FrontEndMenuManager.m_PrefsJoyLeftXInvert)
+         {
+@@ -1387,7 +1405,7 @@ int CapturePad(unsigned int padID)
+         }
+     }
+ 
+-    if (fabs(padY1) > 0.3f)
++    if (fabs(padY1) > leftDeadzone)
+     {
+         if (FrontEndMenuManager.m_PrefsJoyLeftYInvert)
+         {
+@@ -1404,7 +1422,7 @@ int CapturePad(unsigned int padID)
+         }
+     }
+ 
+-    if (fabs(padX2) > 0.3f)
++    if (fabs(padX2) > rightDeadzone)
+     {
+         if (FrontEndMenuManager.m_PrefsJoyRightXInvert)
+         {
+@@ -1421,7 +1439,7 @@ int CapturePad(unsigned int padID)
+         }
+     }
+ 
+-    if (fabs(padY2) > 0.3f)
++    if (fabs(padY2) > rightDeadzone)
+     {
+         if (FrontEndMenuManager.m_PrefsJoyRightYInvert)
+         {
+@@ -1928,7 +1946,7 @@ static void CrashTest(const char *which)
+         fprintf(stderr, "crash test: $GTASA_PORT_CRASH_TEST is main or worker, not \"%s\"\n", which);
+ }
+ 
+-#if !defined(__APPLE__)  // Mach-O has no __executable_start: macOS keeps libSystem's handler
++#if !defined(__APPLE__) && !defined(__ANDROID__)  // Mach-O has no __executable_start: macOS keeps libSystem's handler
+ // a hardened toolchain's stack protector names the function whose frame was overrun, which glibc's doesn't
+ extern "C" char __executable_start;
+ extern "C" void __stack_chk_fail(void)
+@@ -1942,7 +1960,12 @@ extern "C" void __stack_chk_fail(void)
+ }
+ #endif
+ 
++#ifdef __ANDROID__
++void PortAndroidMap(bool playing);
++int PortAndroidMain(int argc, char **argv)
++#else
+ int main(int argc, char **argv)
++#endif
+ {
+     bool8 firstRun = true;
+     RwV2d pos;
+@@ -1963,6 +1986,7 @@ int main(int argc, char **argv)
+     if (!PortSelectDataDirectory(&argc, argv))
+         return 1;
+ 
++#ifndef __ANDROID__
+     // gtasamf, the modding framework, built into the game: started before the game's own initialisation, stopped
+     // at the end (and by atexit on the early returns). Its log goes in the user folder. It never stops the game.
+     {
+@@ -1975,13 +1999,16 @@ int main(int argc, char **argv)
+     // names its functions and adds the other threads
+     PortCrashReportInstall(DescribeGameForCrash);
+     PortHangWatchdogStart(DescribeGameForHang);
++#endif
+     const char *crashTest = getenv("GTASA_PORT_CRASH_TEST");
+ 
+     if (!PortWindowInitialise())
+         return 1;
+     // the last start's crash report, said once (#5619), before any window; and the selection window shown after it
+     // (DeviceWindowReason)
++#ifndef __ANDROID__
+     crashReported = PortCrashNotice();
++#endif
+ 
+     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR)
+         return 1;
+@@ -2073,6 +2100,9 @@ int main(int argc, char **argv)
+                 CrashTest(crashTest);
+                 crashTest = NULL;
+             }
++#ifdef __ANDROID__
++            PortAndroidMap(gGameState == GS_PLAYING_GAME);
++#endif
+             switch (gGameState) {
+             case GS_START_UP:
+                 // #5539: osw.cpp's start, with no EAX or Nvidia title: the movies, or with SkipIntro=1 the first load
+@@ -2242,7 +2272,9 @@ int main(int argc, char **argv)
+     RsEventHandler(rsRWTERMINATE, NULL);
+     PortWindowDestroy();
+     RsEventHandler(rsTERMINATE, NULL);
++#ifndef __ANDROID__
+     gtasamf_embed_stop();
++#endif
+     PortWindowShutdown();
+     CMemoryMgr::Shutdown();
+     return 0;
+diff --git a/port/linux/platform/pads_sdl2.cpp b/port/linux/platform/pads_sdl2.cpp
+index 5330ad4..38909ee 100644
+--- a/port/linux/platform/pads_sdl2.cpp
++++ b/port/linux/platform/pads_sdl2.cpp
+@@ -56,6 +56,9 @@ struct Pad
+     SDL_Joystick *joystick;
+     SDL_GameController *controller;  // or NULL: a joystick SDL has no mapping for
+     SDL_JoystickID id;
++#ifdef __ANDROID__
++    bool launcherProfile;
++#endif
+     bool rumbled, rumbleFailed;  // for the log: its first shake, its first failed one
+ };
+ 
+@@ -157,6 +160,53 @@ std::string GuidText(SDL_JoystickGUID guid)
+     return text;
+ }
+ 
++#ifdef __ANDROID__
++// Read the launcher's optional SDL profile before opening any controllers.
++// Device indices can change on reconnect, so match again on each enumeration.
++struct LauncherProfile {
++    std::string name, bindings;
++    int vendor, product;
++    float left, right;
++    bool preferred;
++
++    LauncherProfile() : vendor(-1), product(-1), left(0.3f), right(0.3f), preferred(false)
++    {
++        FILE *file = fopen((UserFolder() + "/controller_map.txt").c_str(), "rb");
++        if (!file) return;
++        char line[512];
++        while (fgets(line, sizeof(line), file)) {
++            line[strcspn(line, "\r\n")] = 0;
++            char *value = strchr(line, '=');
++            if (!value) continue;
++            *value++ = 0;
++            if (!strcmp(line, "name")) name = value;
++            else if (!strcmp(line, "vendor")) vendor = atoi(value);
++            else if (!strcmp(line, "product")) product = atoi(value);
++            else if (!strcmp(line, "preferred")) preferred = true;
++            else if (!strcmp(line, "deadzone_left")) left = (float)atof(value);
++            else if (!strcmp(line, "deadzone_right")) right = (float)atof(value);
++            else if (SDL_GameControllerGetButtonFromString(line) != SDL_CONTROLLER_BUTTON_INVALID ||
++                     SDL_GameControllerGetAxisFromString(line) != SDL_CONTROLLER_AXIS_INVALID)
++                bindings += std::string(line) + ":" + value + ",";
++        }
++        fclose(file);
++    }
++
++    bool Apply(int index) const
++    {
++        const char *device = SDL_JoystickNameForIndex(index);
++        if (!device || name != device || vendor != SDL_JoystickGetDeviceVendor(index) ||
++            product != SDL_JoystickGetDeviceProduct(index))
++            return false;
++        std::string mapping = GuidText(SDL_JoystickGetDeviceGUID(index)) + ",Launcher," + bindings;
++        if (!bindings.empty())
++            SDL_GameControllerAddMapping(mapping.c_str());
++        return true;
++    }
++};
++float leftDeadzone, rightDeadzone;
++#endif
++
+ bool Trace() { return getenv("GTASA_PORT_TRACE") != NULL; }
+ 
+ }  // namespace
+@@ -190,14 +240,32 @@ bool PortPadsHotplugEvent(const SDL_Event *event)
+     }
+ }
+ 
++#ifdef __ANDROID__
++float PortAndroidDeadzone(unsigned index, bool right)
++{
++    if (index >= pads.size() || !pads[index].launcherProfile)
++        return 0.3f;
++    return right ? rightDeadzone : leftDeadzone;
++}
++#endif
++
+ int PortPadEnumerate()
+ {
+     if (!PortPadsActive())
+         return 0;
+     ClosePads();
+     LoadUserMappings();
++#ifdef __ANDROID__
++    LauncherProfile profile;
++    leftDeadzone = profile.left;
++    rightDeadzone = profile.right;
++    int preferred = -1;
++#endif
+     int total = SDL_NumJoysticks();
+     for (int i = 0; i < total; i++) {
++#ifdef __ANDROID__
++        bool matched = profile.Apply(i);
++#endif
+         if (const char *why = NotAGameController(i)) {
+             fprintf(stderr, "SDL2: skipped joystick %d, %s (%04x:%04x, type %s, GUID %s): %s\n", i,
+                     SDL_JoystickNameForIndex(i), SDL_JoystickGetDeviceVendor(i), SDL_JoystickGetDeviceProduct(i),
+@@ -214,6 +282,11 @@ int PortPadEnumerate()
+         }
+         pad.id = SDL_JoystickInstanceID(pad.joystick);
+         pad.rumbled = pad.rumbleFailed = false;
++#ifdef __ANDROID__
++        pad.launcherProfile = matched;
++        if (matched && profile.preferred && preferred < 0)
++            preferred = (int)pads.size();
++#endif
+         pads.push_back(pad);
+         // the name, GUID and mapping, so a player can report a pad or write a mapping for it (#5547): SDL's mapping
+         // as it reads it (GUID, name, then SDL's buttons on the device's: "start:b9"), or none
+@@ -227,6 +300,9 @@ int PortPadEnumerate()
+                 mapping ? mapping : "");
+         SDL_free(mapping);
+     }
++#ifdef __ANDROID__
++    if (preferred > 0) std::swap(pads.front(), pads[preferred]);
++#endif
+     return (int)pads.size();
+ }
+ 
+diff --git a/port/linux/platform/win32.cpp b/port/linux/platform/win32.cpp
+index 0791b9d..26f5153 100644
+--- a/port/linux/platform/win32.cpp
++++ b/port/linux/platform/win32.cpp
+@@ -710,7 +710,12 @@ BOOL WINAPI TerminateThread(HANDLE object, DWORD)
+         return FALSE;
+     // a detached thread's id means nothing once it has ended; while `finished` is false under the lock it hasn't
+     pthread_mutex_lock(&thread->lock);
++#ifdef __ANDROID__
++    // Bionic has no cancellation. User-track scanning is disabled on Android.
++    BOOL cancelled = FALSE;
++#else
+     BOOL cancelled = thread->started && !thread->finished && pthread_cancel(thread->thread) == 0;
++#endif
+     pthread_mutex_unlock(&thread->lock);
+     return cancelled;
+ }
+@@ -848,7 +853,7 @@ static ssize_t TextRead(void *cookie, char *buffer, size_t size)
+     return (ssize_t)out;
+ }
+ 
+-#if defined(__APPLE__)
++#if defined(__APPLE__) || defined(__ANDROID__)
+ // macOS has BSD's funopen where glibc has fopencookie (docs/macos-port.md#platform-layer)
+ static int TextReadBSD(void *cookie, char *buffer, int size)
+ {
+@@ -890,7 +895,7 @@ FILE *gtasa_fopen(const char *name, const char *mode)
+         return file;
+     TextReader *reader = new TextReader;
+     reader->file = file;
+-#if defined(__APPLE__)
++#if defined(__APPLE__) || defined(__ANDROID__)
+     FILE *text = funopen(reader, TextReadBSD, NULL, TextSeek, TextClose);
+ #else
+     cookie_io_functions_t functions = {TextRead, NULL, TextSeek, TextClose};
+diff --git a/src/Game/FrontEnd/Frontend.cpp b/src/Game/FrontEnd/Frontend.cpp
+index 66903c2..51429a9 100644
+--- a/src/Game/FrontEnd/Frontend.cpp
++++ b/src/Game/FrontEnd/Frontend.cpp
+@@ -133,8 +133,6 @@ CMenuManager::CMenuManager()
+     m_field1ae8 = false;
+     OS_Language = LANG_ENGLISH;
+     m_PrefsLastUserTrackID = 0;
+-    m_ControlMethod = 0;
+-    CCamera::m_bUseMouse3rdPerson = true;
+     ListSelection = 0;
+     m_MainMenu = true;
+     MousePosX = WinMousePosX;
+@@ -3596,11 +3594,17 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
+         m_PrefsShowSubtitles = false;
+         break;
+     case SCR_CONTROLLER_CONFIG_PC:
+-        m_ControlMethod = 0;
++#ifdef __ANDROID__
++        // PC's mouse camera discards right-stick input on foot. Use the pad
++        // on handhelds unless LoadSettings reads an explicit selection.
++        m_ControlMethod = CONTROL_METHOD_JOYPAD;
++#else
++        m_ControlMethod = CONTROL_METHOD_MOUSE_KEYBOARD;
++#endif
+         MousePointerStateHelper.SetUpAndDownInverted(false);
+         CVehicle::m_bEnableMouseSteering = false;
+         CCamera::m_fMouseAccelHorzntl = MOUSE_ACCEL_DEFAULT;
+-        CCamera::m_bUseMouse3rdPerson = true;
++        CCamera::m_bUseMouse3rdPerson = m_ControlMethod == CONTROL_METHOD_MOUSE_KEYBOARD;
+         CVehicle::m_bEnableMouseFlying = true;
+         m_PrefsJoyLeftXInvert = false;
+         m_PrefsJoyLeftYInvert = false;
+diff --git a/src/Game/Text/text.cpp b/src/Game/Text/text.cpp
+index 0d22aa9..da41a62 100644
+--- a/src/Game/Text/text.cpp
++++ b/src/Game/Text/text.cpp
+@@ -732,6 +732,62 @@ void CText::Unload(bool8 bKeepMissionText)
+     }
+ }
+ 
++#ifdef __ANDROID__
++// An original PC install lacks sa_modern's extra menu strings. Keep the
++// language pack authoritative and supply only missing labels. CText hands
++// out writable, persistent GXT strings. Octal escapes use tools/gxt.py's font codes.
++static char *AndroidMenuLabel(const char *key)
++{
++    struct Label
++    {
++        const char *key;
++        char english[32];
++        char spanish[32];
++    };
++    static Label labels[] = {
++        {"FED_SCN", "Screen", "Pantalla"},
++        {"FED_GFX", "Graphics", "Gr\230ficos"},
++        {"FED_IFC", "Interface", "Interfaz"},
++        {"FED_HPG", "HUD", "HUD"},
++        {"FED_MON", "Monitor", "Monitor"},
++        {"FED_VSY", "Vertical sync", "Sincronizaci\246n vertical"},
++        {"FED_FPC", "Frame pacing", "Ritmo de fotogramas"},
++        {"FED_SUW", "Startup window", "Ventana de inicio"},
++        {"FED_SWK", "Skip", "Omitir"},
++        {"FED_SWS", "Show", "Mostrar"},
++        {"FED_SMG", "Smooth gradients", "Suavizar degradados"},
++        {"FED_MNS", "Menu style", "Estilo del men\252"},
++        {"FED_HAS", "HUD aspect", "Formato del HUD"},
++        {"FED_HSC", "HUD scale", "Escala del HUD"},
++        {"FED_DRP", "Discord presence", "Presencia en Discord"},
++        {"FED_SKI", "Skip intro", "Omitir introducci\246n"},
++        {"FED_STP", "Subtitles", "Subt\242tulos"},
++        {"FED_SSZ", "Size", "Tama\256o"},
++        {"FED_SCL", "Colour", "Color"},
++        {"FED_SBG", "Background", "Fondo"},
++        {"FED_SOP", "Opacity", "Opacidad"},
++        {"FED_CL0", "White", "Blanco"},
++        {"FED_CL1", "Yellow", "Amarillo"},
++        {"FED_CL2", "Cyan", "Cian"},
++        {"FED_CL3", "Green", "Verde"},
++        {"FED_CL4", "Orange", "Naranja"},
++        {"FED_CL5", "Pink", "Rosa"},
++        {"FED_CL6", "Black", "Negro"},
++        {"FED_CL7", "Grey", "Gris"},
++        {"FED_CL8", "Dark blue", "Azul oscuro"},
++        {"FEM_SLN", "New save", "Nueva partida guardada"},
++        {"FEM_SLE", "No saved games", "No hay partidas guardadas"},
++        {"FED_LWR", "Could not delete save", "Error al borrar la partida"},
++    };
++    if (key[0] == 'F' && key[1] == 'E')
++        for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
++            if (strcmp(key, labels[i].key) == 0)
++                return FrontEndMenuManager.m_PrefsLanguage == LANGUAGE_SPANISH
++                    ? labels[i].spanish : labels[i].english;
++    return NULL;
++}
++#endif
++
+ char *CText::Get(const char *Ident)
+ {
+     char *pReturnText;
+@@ -757,6 +813,11 @@ char *CText::Get(const char *Ident)
+             return pReturnText;
+     }
+ 
++#ifdef __ANDROID__
++    if (char *label = AndroidMenuLabel(Ident))
++        return label;
++#endif
++
+     sprintf(ErrorString, "");
+     memcpy(GxtErrorString, ErrorString, sizeof(GxtErrorString));
+     return GxtErrorString;

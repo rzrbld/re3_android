@@ -7,7 +7,9 @@
     <string name="game_setup">Game setup</string>
     <string name="display_performance">Display and performance</string>
     <string name="select_title_folder">Select your %1$s PC installation folder.</string>
-    <string name="attribution">re3 / reVC (Miami branch) — GTAModding (original creator) · hottabxp (upstream repository)</string>
+    <string name="attribution">re3 / reVC (Miami branch) — GTAModding (original creator) · hottabxp (upstream repository) · re3:SA powered by Almamu/sa_modern</string>
+    <string name="sa_settings">Use San Andreas PC 1.0 files. Set resolution and frame limit in the game. Saves are in userfiles inside the selected folder. Settings stay in app storage.</string>
+    <string name="sa_save_folder_error">Cannot write to userfiles inside the selected San Andreas folder. Check storage access and free space.</string>
     <string name="select_folder">Select folder</string>
     <string name="reimport">Re-import</string>
     <string name="controllers">Controllers</string>

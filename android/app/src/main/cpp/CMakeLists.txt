@@ -231,3 +231,14 @@ if(RE3_WITH_VULKAN)
     re3_add_engine("${REVC_ROOT}" reVC_vk REVC)
 
 endif()
+
+# SA uses its own RenderWare GLES renderer and the same SDL2 and OpenAL as re3.
+set(SA_ROOT "${RE3_WORKSPACE}/work/sa")
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    set(GTASA_PORT_ARCH aarch64)
+else()
+    set(GTASA_PORT_ARCH x86_64)
+endif()
+add_subdirectory("${SA_ROOT}/port/linux" sa)
+target_sources(gta_sa PRIVATE SecondaryMap.cpp)
+target_include_directories(gtasa_platform PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

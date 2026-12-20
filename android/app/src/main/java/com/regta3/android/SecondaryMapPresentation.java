@@ -41,6 +41,8 @@ final class SecondaryMapPresentation extends Presentation {
     private static final int EDGE = 0xff455468;
 
     private final File game;
+    private final Title title;
+    private final float bound;
     private MapView mapView;
     private TextView status;
     private Button recenter;
@@ -48,9 +50,11 @@ final class SecondaryMapPresentation extends Presentation {
     private TextView waypointHint;
     private ExecutorService loader;
 
-    SecondaryMapPresentation(Context context, Display display, File game) {
+    SecondaryMapPresentation(Context context, Display display, File game, Title title) {
         super(context, display, android.R.style.Theme_Material_NoActionBar_Fullscreen);
         this.game = game;
+        this.title = title;
+        bound = title == Title.SA ? 3000f : 2000f;
     }
 
     static Display findDisplay(Context context, int excludedId) {
@@ -161,7 +165,7 @@ final class SecondaryMapPresentation extends Presentation {
         loader = request;
         request.execute(() -> {
             try {
-                RadarMapAssets assets = RadarMapAssets.load(game);
+                RadarMapAssets assets = RadarMapAssets.load(game, title);
                 mapView.post(() -> {
                     if (loader == request) {
                         mapView.assets = assets;
@@ -196,7 +200,6 @@ final class SecondaryMapPresentation extends Presentation {
     }
 
     private final class MapView extends View {
-        private static final float BOUND = 2000;
         private static final int MARKERS = 256;
         private static final int HEADER_BYTES = 20;
         private static final int MARKER_BYTES = 44;
@@ -284,7 +287,7 @@ final class SecondaryMapPresentation extends Presentation {
                         float scale = scale();
                         float x = centerX + (event.getX() - getWidth() / 2f) / scale;
                         float y = centerY - (event.getY() - getHeight() / 2f) / scale;
-                        if (x >= -BOUND && x <= BOUND && y >= -BOUND && y <= BOUND) {
+                        if (x >= -bound && x <= bound && y >= -bound && y <= bound) {
                             requestWaypoint(false, x, y);
                         }
                     }
@@ -329,12 +332,12 @@ final class SecondaryMapPresentation extends Presentation {
         }
 
         private float scale() {
-            return Math.max(1, Math.min(getWidth(), getHeight())) * zoom / (2 * BOUND);
+            return Math.max(1, Math.min(getWidth(), getHeight())) * zoom / (2 * bound);
         }
 
         private void clampCenter() {
-            float x = Math.max(0, BOUND - getWidth() / (2 * scale()));
-            float y = Math.max(0, BOUND - getHeight() / (2 * scale()));
+            float x = Math.max(0, bound - getWidth() / (2 * scale()));
+            float y = Math.max(0, bound - getHeight() / (2 * scale()));
             centerX = Math.max(-x, Math.min(x, centerX));
             centerY = Math.max(-y, Math.min(y, centerY));
         }
@@ -378,7 +381,7 @@ final class SecondaryMapPresentation extends Presentation {
             float scale = scale();
             float left = getWidth() / 2f - centerX * scale;
             float top = getHeight() / 2f + centerY * scale;
-            float extent = BOUND * scale;
+            float extent = bound * scale;
             rect.set(left - extent, top - extent, left + extent, top + extent);
             canvas.drawBitmap(assets.map, null, rect, paint);
             int radius = dp(11);

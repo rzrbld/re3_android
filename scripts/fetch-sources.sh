@@ -27,7 +27,7 @@ fetch_git() {
     [[ $(git -C "$checkout" rev-parse FETCH_HEAD) == "$revision" ]]
     mkdir -p "$destination"
     git -C "$checkout" archive FETCH_HEAD "$@" |
-        tar -x -C "$destination" --exclude='src/skel/win/*.ico'
+        tar -x -C "$destination" --exclude='src/skel/win/*.ico' --exclude='src/Game/win/*.ico'
 }
 
 fetch_tar() {
@@ -47,6 +47,10 @@ fetch_git "$engine" b9f0b23466ab4db76615cc2c761df9013a838184 "$sources/vc" src
 fetch_git https://github.com/nosro1/librw.git 81c9426cdde73717b04ae4dfc0f6c255f74a3a8a \
     "$sources/gta3/vendor/librw" CMakeLists.txt LICENSE args.h rw.h cmake src tools
 
+# Android uses SA's own RenderWare, GLES and bundled codec sources.
+fetch_git https://github.com/Almamu/sa_modern.git 31319d32a8189b4870c819669834ed42b75c428a \
+    "$sources/sa" LICENSE src port/linux tools/libsource.py thirdparty
+
 apply_patch() {
     local source=$1 patch=$2
     # Prevent Git from treating the fetched tree as a subdirectory of this repository.
@@ -56,7 +60,8 @@ apply_patch() {
 apply_patch "$sources/gta3" "$root/patches/gta3.patch"
 apply_patch "$sources/vc" "$root/patches/vc.patch"
 apply_patch "$sources/gta3/vendor/librw" "$root/patches/librw.patch"
-# Android builds both engines against the same librw headers and library.
+apply_patch "$sources/sa" "$root/patches/sa.patch"
+# Android builds GTA III and Vice City against the same librw headers and library.
 mkdir -p "$sources/vc/vendor"
 ln -s ../../gta3/vendor/librw "$sources/vc/vendor/librw"
 

@@ -50,10 +50,12 @@ final class LauncherUi {
     }
 
     static int accent(Title title) {
+        if (title == Title.SA) return 0xff84daa1;
         return title == Title.GTA3 ? AMBER : 0xfff481b7;
     }
 
     static int coverArt(Title title) {
+        if (title == Title.SA) return R.drawable.cover_sa;
         return title == Title.GTA3 ? R.drawable.cover_gta3 : R.drawable.cover_vc;
     }
 

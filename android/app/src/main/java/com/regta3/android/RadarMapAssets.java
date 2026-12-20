@@ -6,7 +6,10 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.util.Log;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
@@ -18,7 +21,6 @@ import java.util.Map;
 
 /** Reads the installed PC radar textures without altering the game's archives. */
 final class RadarMapAssets {
-    private static final int GRID = 8;
     private static final int TILE = 128;
     private static final int SECTOR = 2048;
     private static final int MAX_TXD_BYTES = 16 * 1024 * 1024;
@@ -32,30 +34,51 @@ final class RadarMapAssets {
         this.icons = icons;
     }
 
-    static RadarMapAssets load(File game) throws IOException, InterruptedException {
-        File models = new File(game, "models");
-        Bitmap map = Bitmap.createBitmap(GRID * TILE, GRID * TILE, Bitmap.Config.ARGB_8888);
+    static RadarMapAssets load(File game, Title title) throws IOException, InterruptedException {
+        boolean embedded = title == Title.SA;
+        int grid = embedded ? 12 : 8;
+        File imageFile = GameFolders.resolveCaseInsensitive(game, "models/gta3.img");
+        File indexFile = embedded ? imageFile : GameFolders.resolveCaseInsensitive(game, "models/gta3.dir");
+        if (imageFile == null || indexFile == null) {
+            throw new IOException("Missing radar archive");
+        }
+        Bitmap map = Bitmap.createBitmap(grid * TILE, grid * TILE, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(map);
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         byte[] entryName = new byte[24];
-        boolean[] loaded = new boolean[GRID * GRID];
+        boolean[] loaded = new boolean[grid * grid];
         int tiles = 0;
-        try (RandomAccessFile directory = new RandomAccessFile(new File(models, "gta3.dir"), "r");
-             RandomAccessFile image = new RandomAccessFile(new File(models, "gta3.img"), "r")) {
-            while (directory.getFilePointer() + 32 <= directory.length() && tiles < GRID * GRID) {
+        // IMG v2 embeds the index. Keep separate file positions for index and tile reads.
+        try (DataInputStream directory = new DataInputStream(new BufferedInputStream(new FileInputStream(indexFile)));
+             RandomAccessFile image = new RandomAccessFile(imageFile, "r")) {
+            long entries = indexFile.length() / 32;
+            if (embedded) {
+                if (directory.readInt() != 0x56455232) { // VER2
+                    throw new IOException("Expected a San Andreas PC archive");
+                }
+                entries = Integer.reverseBytes(directory.readInt());
+                if (entries < 0 || entries > (indexFile.length() - 8) / 32) {
+                    throw new IOException("Invalid radar directory length");
+                }
+            }
+            for (long entry = 0; entry < entries && tiles < loaded.length; entry++) {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new InterruptedException();
                 }
                 long offset = Integer.toUnsignedLong(Integer.reverseBytes(directory.readInt())) * SECTOR;
-                long length = Integer.toUnsignedLong(Integer.reverseBytes(directory.readInt())) * SECTOR;
+                int sizes = Integer.reverseBytes(directory.readInt());
+                long sectors = embedded ? (sizes & 0xffff) : Integer.toUnsignedLong(sizes);
+                long length = sectors * SECTOR;
                 directory.readFully(entryName);
                 String name = name(entryName).toLowerCase(Locale.ROOT);
-                if (name.length() != 11 || !name.startsWith("radar") || !name.endsWith(".txd")) {
+                if ((name.length() != 11 && !(embedded && name.length() == 12))
+                        || !name.startsWith("radar") || !name.endsWith(".txd")) {
                     continue;
                 }
+                String texture = name.substring(0, name.length() - 4);
                 int index;
                 try {
-                    index = Integer.parseInt(name.substring(5, 7));
+                    index = Integer.parseInt(texture.substring(5));
                 } catch (NumberFormatException ignored) {
                     continue;
                 }
@@ -64,10 +87,10 @@ final class RadarMapAssets {
                     continue;
                 }
                 image.seek(offset);
-                Bitmap tile = textures(read(image, (int) length)).get(name.substring(0, 7));
+                Bitmap tile = textures(read(image, (int) length)).get(texture);
                 if (tile != null) {
-                    int x = index % GRID * TILE;
-                    int y = index / GRID * TILE;
+                    int x = index % grid * TILE;
+                    int y = index / grid * TILE;
                     canvas.drawBitmap(tile, null, new Rect(x, y, x + TILE, y + TILE), paint);
                     tile.recycle();
                     loaded[index] = true;
@@ -75,12 +98,14 @@ final class RadarMapAssets {
                 }
             }
         }
-        if (tiles != GRID * GRID) {
-            throw new IOException("Incomplete radar texture set (" + tiles + "/64)");
+        if (tiles != grid * grid) {
+            throw new IOException("Incomplete radar texture set (" + tiles + "/" + loaded.length + ")");
         }
 
         Map<String, Bitmap> icons = new HashMap<>();
-        try (RandomAccessFile hud = new RandomAccessFile(new File(models, "hud.txd"), "r")) {
+        File hudFile = GameFolders.resolveCaseInsensitive(game, "models/hud.txd");
+        if (hudFile == null) return new RadarMapAssets(map, icons);
+        try (RandomAccessFile hud = new RandomAccessFile(hudFile, "r")) {
             if (hud.length() <= MAX_TXD_BYTES) {
                 icons = textures(read(hud, (int) hud.length()));
             }

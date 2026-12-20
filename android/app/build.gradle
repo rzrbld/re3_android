@@ -9,6 +9,7 @@ def depsSrc = new File(workspaceRoot, 'work/deps/src')
 def engineRoots = [
     'GTA III'  : new File(workspaceRoot, 'work/gta3'),
     'Vice City': new File(workspaceRoot, 'work/vc'),
+    'San Andreas': new File(workspaceRoot, 'work/sa/port/linux'),
     'SDL2'     : new File(depsSrc, 'sdl2'),
     'OpenAL'   : new File(depsSrc, 'openal-soft'),
     'mpg123'   : new File(depsSrc, 'mpg123/ports/cmake'),

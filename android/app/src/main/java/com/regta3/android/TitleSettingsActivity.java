@@ -60,7 +60,6 @@ public class TitleSettingsActivity extends AppCompatActivity {
     private Spinner resolutionSpinner;
     private Spinner frameLimitSpinner;
     private int[] displayIds;
-    private static final String KEY_DISPLAY = "display_id";
     private static final String KEY_SCALE = "render_scale_";
     private static final String KEY_FPS = "fps_counter_";
     private static final String KEY_MAXFPS = "max_fps_";
@@ -212,25 +211,29 @@ public class TitleSettingsActivity extends AppCompatActivity {
         ui.addRow(driverArea, removeDriver, 8);
         driverArea.setVisibility(View.GONE);
         ui.addRow(displaySection, driverArea, 0);
-        resolutionSpinner = settingRow(displaySection, R.string.resolution_label, labelsAbove);
-        frameLimitSpinner = settingRow(displaySection, R.string.frame_limit_label, labelsAbove);
-
-        MaterialCheckBox fpsBox = new MaterialCheckBox(this);
-        fpsBox.setText(R.string.fps_counter);
-        fpsBox.setTextColor(LauncherUi.TEXT);
-        fpsBox.setMinimumHeight(ui.dp(48));
-        fpsBox.setButtonTintList(new ColorStateList(
-                new int[][]{{android.R.attr.state_checked}, {}}, new int[]{accent, LauncherUi.MUTED}));
-        fpsBox.setChecked(prefs.getBoolean(KEY_FPS + title.id, false));
-        fpsBox.setOnCheckedChangeListener((button, checked) ->
-                prefs.edit().putBoolean(KEY_FPS + title.id, checked).apply());
-        ui.addRow(displaySection, fpsBox, 4);
+        ColorStateList checkTint = new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}}, new int[]{accent, LauncherUi.MUTED});
+        if (title == Title.SA) {
+            ui.addRow(displaySection, ui.text(getText(R.string.sa_settings), 14, LauncherUi.MUTED, false), 8);
+        } else {
+            resolutionSpinner = settingRow(displaySection, R.string.resolution_label, labelsAbove);
+            frameLimitSpinner = settingRow(displaySection, R.string.frame_limit_label, labelsAbove);
+            MaterialCheckBox fpsBox = new MaterialCheckBox(this);
+            fpsBox.setText(R.string.fps_counter);
+            fpsBox.setTextColor(LauncherUi.TEXT);
+            fpsBox.setMinimumHeight(ui.dp(48));
+            fpsBox.setButtonTintList(checkTint);
+            fpsBox.setChecked(prefs.getBoolean(KEY_FPS + title.id, false));
+            fpsBox.setOnCheckedChangeListener((button, checked) ->
+                    prefs.edit().putBoolean(KEY_FPS + title.id, checked).apply());
+            ui.addRow(displaySection, fpsBox, 4);
+        }
 
         MaterialCheckBox mapBox = new MaterialCheckBox(this);
         mapBox.setText(R.string.secondary_map);
         mapBox.setTextColor(LauncherUi.TEXT);
         mapBox.setMinimumHeight(ui.dp(48));
-        mapBox.setButtonTintList(fpsBox.getButtonTintList());
+        mapBox.setButtonTintList(checkTint);
         mapBox.setChecked(prefs.getBoolean(SecondaryMapPresentation.PREFERENCE + title.id, false));
         mapBox.setOnCheckedChangeListener((button, checked) -> {
             prefs.edit().putBoolean(SecondaryMapPresentation.PREFERENCE + title.id, checked).apply();
@@ -277,7 +280,7 @@ public class TitleSettingsActivity extends AppCompatActivity {
         populateScreens();
         populateRenderers(title);
         populateResolutions();
-        populateFrameLimits(title);
+        if (frameLimitSpinner != null) populateFrameLimits(title);
     }
 
     private void populateFrameLimits(Title t) {
@@ -303,7 +306,7 @@ public class TitleSettingsActivity extends AppCompatActivity {
     }
 
     private Display screenDisplay() {
-        int id = mapUsesPrimaryScreen() ? Display.DEFAULT_DISPLAY : prefs.getInt(KEY_DISPLAY, 0);
+        int id = mapUsesPrimaryScreen() ? Display.DEFAULT_DISPLAY : prefs.getInt(title.displayPreference(), 0);
         DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         for (Display d : dm.getDisplays()) {
             if (d.getDisplayId() == id) {
@@ -458,6 +461,7 @@ public class TitleSettingsActivity extends AppCompatActivity {
 
     /** Lists the panel's size at each scale; the aspect ratio never changes. */
     private void populateResolutions() {
+        if (resolutionSpinner == null) return;
         Spinner spinner = resolutionSpinner;
         Display.Mode mode = screenDisplay().getMode();
         int pw = mode.getPhysicalWidth(), ph = mode.getPhysicalHeight();
@@ -502,7 +506,7 @@ public class TitleSettingsActivity extends AppCompatActivity {
         List<String> labels = new ArrayList<>();
         int selected = 0;
         boolean mapUsesPrimary = mapUsesPrimaryScreen();
-        int saved = mapUsesPrimary ? Display.DEFAULT_DISPLAY : prefs.getInt(KEY_DISPLAY, 0);
+        int saved = mapUsesPrimary ? Display.DEFAULT_DISPLAY : prefs.getInt(title.displayPreference(), 0);
         for (int i = 0; i < displays.length; i++) {
             displayIds[i] = displays[i].getDisplayId();
             Display.Mode mode = displays[i].getMode();
@@ -520,7 +524,7 @@ public class TitleSettingsActivity extends AppCompatActivity {
             @Override
             public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
                 if (!mapUsesPrimaryScreen()) {
-                    prefs.edit().putInt(KEY_DISPLAY, displayIds[position]).apply();
+                    prefs.edit().putInt(title.displayPreference(), displayIds[position]).apply();
                 }
                 populateResolutions();
             }
@@ -580,6 +584,10 @@ public class TitleSettingsActivity extends AppCompatActivity {
             refreshAll();
             return;
         }
+        if (t == Title.SA && !GameFolders.prepareSaSaves(new File(GameFolders.gamePath(this, t)))) {
+            Toast.makeText(this, R.string.sa_save_folder_error, Toast.LENGTH_LONG).show();
+            return;
+        }
         writeControllerProfile(t);
 
         Intent intent = new Intent(this, t.activity);
@@ -592,10 +600,10 @@ public class TitleSettingsActivity extends AppCompatActivity {
         boolean secondaryMap = prefs.getBoolean(SecondaryMapPresentation.PREFERENCE + t.id, false);
         intent.putExtra(GameActivity.EXTRA_SECONDARY_MAP, secondaryMap);
         try {
-            int displayId = prefs.getInt(KEY_DISPLAY, 0);
+            int displayId = prefs.getInt(title.displayPreference(), 0);
             boolean mapUsesPrimary = secondaryMap
                     && SecondaryMapPresentation.findDisplay(this, Display.DEFAULT_DISPLAY) != null;
-            if (mapUsesPrimary) {
+            if (mapUsesPrimary || getSystemService(DisplayManager.class).getDisplay(displayId) == null) {
                 displayId = Display.DEFAULT_DISPLAY;
             }
             if ((mapUsesPrimary || displayId != Display.DEFAULT_DISPLAY)

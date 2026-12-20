@@ -68,5 +68,16 @@
             android:preferMinimalPostProcessing="true"
             android:process=":vc"
             android:screenOrientation="sensorLandscape" />
+
+        <activity
+            android:name=".SaActivity"
+            android:alwaysRetainTaskState="true"
+            android:resizeableActivity="true"
+            android:windowLayoutInDisplayCutoutMode="shortEdges"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:exported="false"
+            android:preferMinimalPostProcessing="true"
+            android:process=":sa"
+            android:screenOrientation="sensorLandscape" />
     </application>
 </manifest>

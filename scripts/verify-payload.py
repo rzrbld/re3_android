@@ -9,11 +9,13 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = "android/app/src/main/"
 NOTICES = {
+    "sa_modern.LICENSE", "SilentPatch.LICENSE", "glad.LICENSE", "libjpeg.LICENSE",
+    "libogg.LICENSE", "libpng.LICENSE", "libvorbis.LICENSE", "zlib.LICENSE",
     "SDL2.LICENSE", "OpenAL-Soft.LICENSE", "mpg123.LICENSE", "librw.LICENSE",
     "libadrenotools.LICENSE", "liblinkernsbypass.LICENSE", "fmt.LICENSE", "PFFFT.LICENSE",
 }
 ARTWORK = {
-    "bg_main_image.png", "cover_gta3.png", "cover_vc.png",
+    "bg_main_image.png", "cover_gta3.png", "cover_vc.png", "cover_sa.png",
     "ic_launcher_artwork.png",
 }
 ROOT_FILES = {
@@ -25,7 +27,7 @@ ROOT_FILES = {
 BASE_LIBRARIES = {
     "libSDL2.so", "libc++_shared.so", "libmpg123.so", "libopenal.so", "libre3.so",
     "libre3_vk.so", "libreVC.so", "libreVC_vk.so", "librw.so", "librw_vk.so",
-    "libsyn123.so",
+    "libsyn123.so", "libre3sa.so",
 }
 DRIVER_HELPERS = {
     "libadrenotools.so", "libfile_redirect_hook.so", "libgsl_alloc_hook.so",
@@ -44,7 +46,7 @@ def source_file(name):
     if name.startswith("scripts/"):
         return path.parent == PurePosixPath("scripts") and path.suffix in {".py", ".sh"}
     if name.startswith("patches/"):
-        return name in {"patches/gta3.patch", "patches/vc.patch", "patches/librw.patch"}
+        return name in {"patches/gta3.patch", "patches/vc.patch", "patches/librw.patch", "patches/sa.patch"}
     if name.startswith("android/third_party/libadrenotools/"):
         return path.name in {"LICENSE", "CMakeLists.txt"} or path.suffix in {
             ".c", ".cpp", ".h", ".in", ".s",
@@ -60,7 +62,17 @@ def source_file(name):
     return name in {MAIN + "assets/third_party/" + item for item in NOTICES}
 
 
-def patch_source(name):
+SA_PATCH_FILES = {
+    "port/linux/CMakeLists.txt", "port/linux/android.cmake",
+    "port/linux/platform/android.cpp", "port/linux/platform/android_map.cpp",
+    "port/linux/platform/osw_linux.cpp", "port/linux/platform/pads_sdl2.cpp",
+    "port/linux/platform/win32.cpp", "src/Game/FrontEnd/Frontend.cpp", "src/Game/Text/text.cpp",
+}
+
+
+def patch_source(name, patch):
+    if patch == "patches/sa.patch":
+        return name in SA_PATCH_FILES
     path = PurePosixPath(name)
     return name in {"CMakeLists.txt", "rw.h"} or (
         name.startswith("src/") and ".." not in path.parts
@@ -82,7 +94,7 @@ def check_sources():
             patch = (ROOT / name).read_bytes()
             patch_paths = re.findall(rb"^diff --git a/(\S+) b/(\S+)$", patch, re.MULTILINE)
             if (not patch_paths or b"GIT binary patch" in patch or b"Binary files " in patch
-                    or any(not patch_source(path.decode()) for pair in patch_paths for path in pair)):
+                    or any(not patch_source(path.decode(), name) for pair in patch_paths for path in pair)):
                 rejected.append(name)
     if rejected:
         raise SystemExit("Unexpected tracked source files:\n" + "\n".join(rejected))

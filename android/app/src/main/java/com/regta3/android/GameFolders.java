@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * Locates each title's game folder and validates it. The folder is the
  * user's own installation, read in place with full storage access; nothing
- * is copied. Saves travel with the game in its userfiles directory.
+ * is copied. Saves travel with each game in its userfiles directory.
  */
 public final class GameFolders {
     public static final String PREFS = "launcher";
@@ -48,6 +48,12 @@ public final class GameFolders {
                 .putString(KEY_PATH + title.id, path).apply();
     }
 
+    /** Create the slot directory only on launch, never while browsing. */
+    static boolean prepareSaSaves(File game) {
+        File saves = new File(game, "userfiles");
+        return (saves.isDirectory() || saves.mkdir()) && saves.canWrite();
+    }
+
     /** Validates the stored folder, or reports that none is set. */
     public static Validation validateInstalled(Context context, Title title) {
         String path = gamePath(context, title);
@@ -69,17 +75,12 @@ public final class GameFolders {
             }
         }
         if (!missing.isEmpty()) {
-            boolean otherTitle = true;
-            for (String sig : title.otherSignatureFiles()) {
-                if (resolveCaseInsensitive(game, sig) == null) {
-                    otherTitle = false;
-                    break;
+            for (Title other : Title.ALL) {
+                if (other != title && other.signatureFiles.stream().allMatch(
+                        file -> resolveCaseInsensitive(game, file) != null)) {
+                    return new Validation(false,
+                            "This folder contains " + other.name + ", not " + title.name + ".", missing);
                 }
-            }
-            if (otherTitle) {
-                Title other = title == Title.GTA3 ? Title.VC : Title.GTA3;
-                return new Validation(false,
-                        "This folder contains " + other.name + ", not " + title.name + ".", missing);
             }
             return new Validation(false,
                     "Game data is incomplete. Missing " + missing.size() + " required file(s).", missing);

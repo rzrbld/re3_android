@@ -4,6 +4,7 @@ import android.app.ActivityOptions;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -32,7 +33,6 @@ import java.nio.charset.StandardCharsets;
 
 public class LauncherActivity extends AppCompatActivity {
     private static final int REQUEST_STORAGE = 1;
-    private static final String KEY_DISPLAY = "display_id";
     private static final String KEY_SCALE = "render_scale_";
     private static final String KEY_FPS = "fps_counter_";
     private static final String KEY_MAXFPS = "max_fps_";
@@ -73,8 +73,8 @@ public class LauncherActivity extends AppCompatActivity {
         ui.addRow(column, accessNotice, 12);
 
         Configuration config = getResources().getConfiguration();
-        int twoColumnWidth = config.orientation == Configuration.ORIENTATION_LANDSCAPE ? 500 : 600;
-        boolean wide = config.screenWidthDp >= twoColumnWidth;
+        int rowWidth = config.orientation == Configuration.ORIENTATION_LANDSCAPE ? 500 : 600;
+        boolean wide = config.screenWidthDp >= rowWidth;
         covers = new LinearLayout(this);
         covers.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         ui.addRow(column, covers, 14);
@@ -99,10 +99,13 @@ public class LauncherActivity extends AppCompatActivity {
 
         // Leave room for the card controls even on short landscape handheld screens.
         int maxCardWidth = wide ? Math.max(196, Math.min(412, config.screenHeightDp - 192)) : 412;
-        setContentView(ui.page(column, wide ? maxCardWidth * 2 + 48 : maxCardWidth + 32, true));
+        setContentView(ui.page(column, wide ? (maxCardWidth + 16) * Title.ALL.size() + 16 : maxCardWidth + 32, true));
     }
 
     private View buildCoverCard(Title title) {
+        Configuration config = getResources().getConfiguration();
+        boolean compact = covers.getOrientation() == LinearLayout.HORIZONTAL
+                && config.screenWidthDp < 690;
         int accent = LauncherUi.accent(title);
         LinearLayout card = ui.column();
         card.setTag(title.id);
@@ -129,7 +132,7 @@ public class LauncherActivity extends AppCompatActivity {
 
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = ui.text(title.portName, 20, LauncherUi.TEXT, true);
+        TextView name = ui.text(title.portName, compact ? 17 : 20, LauncherUi.TEXT, true);
         ViewCompat.setAccessibilityHeading(name, true);
         TextView status = ui.text("", 13, LauncherUi.MUTED, true);
         status.setTag("status");
@@ -137,7 +140,7 @@ public class LauncherActivity extends AppCompatActivity {
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         statusParams.setMarginStart(ui.dp(8));
-        if (getResources().getConfiguration().fontScale >= 1.3f) {
+        if (compact || config.fontScale >= 1.3f) {
             content.addView(name, LauncherUi.matchWrap());
             content.addView(status, LauncherUi.matchWrap());
             status.setGravity(Gravity.START);
@@ -150,13 +153,17 @@ public class LauncherActivity extends AppCompatActivity {
 
         TextView detail = ui.text("", 13, LauncherUi.MUTED, false);
         detail.setTag("detail");
-        detail.setMaxLines(2);
+        detail.setMaxLines(compact ? 1 : 2);
         detail.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(detail, LauncherUi.matchWrap());
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         MaterialButton play = ui.playButton(accent);
+        if (compact) {
+            play.setIcon(null);
+            play.setPadding(0, 0, 0, 0);
+        }
         play.setTag("play");
         play.setContentDescription(getString(R.string.play_title, title.portName));
         play.setOnClickListener(v -> launch(title));
@@ -167,7 +174,7 @@ public class LauncherActivity extends AppCompatActivity {
         settings.setOnClickListener(v -> startActivity(new Intent(this, TitleSettingsActivity.class)
                 .putExtra(GameActivity.EXTRA_TITLE, title.id)));
         LinearLayout.LayoutParams settingsParams = new LinearLayout.LayoutParams(ui.dp(52), ui.dp(52));
-        settingsParams.setMarginStart(ui.dp(12));
+        settingsParams.setMarginStart(ui.dp(compact ? 4 : 12));
         actions.addView(settings, settingsParams);
         ui.addRow(content, actions, 10);
         return card;
@@ -219,6 +226,10 @@ public class LauncherActivity extends AppCompatActivity {
             updateCover(title, state, true);
             return;
         }
+        if (title == Title.SA && !GameFolders.prepareSaSaves(new File(GameFolders.gamePath(this, title)))) {
+            Toast.makeText(this, R.string.sa_save_folder_error, Toast.LENGTH_LONG).show();
+            return;
+        }
         writeControllerProfile(title);
 
         Intent intent = new Intent(this, title.activity);
@@ -232,10 +243,10 @@ public class LauncherActivity extends AppCompatActivity {
         boolean secondaryMap = prefs.getBoolean(SecondaryMapPresentation.PREFERENCE + title.id, false);
         intent.putExtra(GameActivity.EXTRA_SECONDARY_MAP, secondaryMap);
         try {
-            int displayId = prefs.getInt(KEY_DISPLAY, 0);
+            int displayId = prefs.getInt(title.displayPreference(), 0);
             boolean mapUsesPrimary = secondaryMap
                     && SecondaryMapPresentation.findDisplay(this, Display.DEFAULT_DISPLAY) != null;
-            if (mapUsesPrimary) {
+            if (mapUsesPrimary || getSystemService(DisplayManager.class).getDisplay(displayId) == null) {
                 displayId = Display.DEFAULT_DISPLAY;
             }
             if ((mapUsesPrimary || displayId != Display.DEFAULT_DISPLAY)

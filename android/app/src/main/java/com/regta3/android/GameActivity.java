@@ -183,7 +183,7 @@ public abstract class GameActivity extends SDLActivity {
     @Override
     protected void onStart() {
         super.onStart();
-        if (getIntent().getBooleanExtra(EXTRA_SECONDARY_MAP, false)) {
+        if (!mBrokenLibraries && getIntent().getBooleanExtra(EXTRA_SECONDARY_MAP, false)) {
             displayManager = getSystemService(DisplayManager.class);
             displayManager.registerDisplayListener(mapDisplayListener, null);
             updateSecondaryMap();
@@ -213,7 +213,7 @@ public abstract class GameActivity extends SDLActivity {
         closeSecondaryMap();
         String path = GameFolders.gamePath(this, title());
         if (display != null && path != null) {
-            SecondaryMapPresentation map = new SecondaryMapPresentation(this, display, new File(path));
+            SecondaryMapPresentation map = new SecondaryMapPresentation(this, display, new File(path), title());
             try {
                 map.show();
                 secondaryMap = map;

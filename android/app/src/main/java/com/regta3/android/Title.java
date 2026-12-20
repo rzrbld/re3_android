@@ -46,7 +46,22 @@ public final class Title {
                     "audio/sfx.RAW"),
             Arrays.asList("gta-vc.exe", "data/gta_vc.dat"));
 
-    public static final List<Title> ALL = Arrays.asList(GTA3, VC);
+    // sa_modern needs the original PC 1.0 data, including the scripts.
+    // The executable isn't used and the directory is inside gta3.img.
+    public static final Title SA = new Title(
+            "sa", "San Andreas", "re3:SA", "re3sa",
+            SaActivity.class,
+            Arrays.asList(
+                    "data/gta.dat", "data/default.dat", "data/handling.cfg",
+                    "data/script/main.scm", "data/script/script.img",
+                    "models/gta3.img", "models/gta_int.img", "models/player.img",
+                    "models/hud.txd", "models/fonts.txd", "models/particle.txd",
+                    "anim/ped.ifp", "anim/anim.img", "anim/cuts.img",
+                    "audio/CONFIG/BankLkup.dat", "audio/CONFIG/EventVol.dat",
+                    "audio/SFX/GENRL", "audio/STREAMS/AA", "text/american.gxt"),
+            Arrays.asList("data/gta.dat", "models/gta_int.img"));
+
+    public static final List<Title> ALL = Arrays.asList(GTA3, VC, SA);
 
     public final String id;
     public final String name;
@@ -67,6 +82,11 @@ public final class Title {
         this.signatureFiles = signatureFiles;
     }
 
+    // Retain the existing shared screen selection for re3 and reVC.
+    public String displayPreference() {
+        return this == SA ? "display_id_sa" : "display_id";
+    }
+
     public static Title byId(String id) {
         for (Title t : ALL) {
             if (t.id.equals(id)) {
@@ -74,15 +94,5 @@ public final class Title {
             }
         }
         return null;
-    }
-
-    /** Files that would prove this folder is actually a different title. */
-    public List<String> otherSignatureFiles() {
-        for (Title t : ALL) {
-            if (t != this) {
-                return t.signatureFiles;
-            }
-        }
-        throw new IllegalStateException();
     }
 }
