@@ -1707,7 +1707,7 @@ index 0f73e355bc4ca0bc23f4d11f52aba5487b561894..06a9df716a69cf52632f35088351c060
      if (renderer && strcmp(renderer, "vulkan") == 0) {
          vulkanWindow = true;
 diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h
-index 091d62ede10e0d4ad8c9e74d58f44a97002622c6..b34a12b99a677f8743eaf61455cf3456c39fb800 100644
+index 091d62ede10e0d4ad8c9e74d58f44a97002622c6..8766ee9a20b5ac987487b8b4fbc067f3fa6184da 100644
 --- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h
 +++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h
 @@ -10,6 +10,18 @@
@@ -1729,6 +1729,16 @@ index 091d62ede10e0d4ad8c9e74d58f44a97002622c6..b34a12b99a677f8743eaf61455cf3456
  
  #include <string>
  #include <vector>
+@@ -110,6 +122,9 @@ VkCommandBuffer UploadCmd();
+ bool UploadImage(VKImage &image, VkBuffer buffer, const VkBufferImageCopy &copy);
+ // the rendering on the selected target, begun if it isn't
+ void BeginRendering();
++#ifdef __ANDROID__
++void PrepareBackBufferReads();
++#endif
+ // the data of this frame's commands
+ VKSlice Allocate(VkDeviceSize size, VkDeviceSize alignment);
+ // run once the frame that's recording has finished on the GPU: a copy of the function (a lambda), kept as
 diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp
 index 5918734ec81a34b49bd3624481f6c2422de7fed6..51caaef5a8f1aefc523149963efc043ae1b12d39 100644
 --- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp
@@ -1756,7 +1766,7 @@ index 5918734ec81a34b49bd3624481f6c2422de7fed6..51caaef5a8f1aefc523149963efc043a
      return true;
  }
 diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp
-index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67f11d9874 100644
+index 62385400adb26bdf5ce1298a58f555677f8daeb3..3de40ffcb882e575ede8985a89528e172a3f3362 100644
 --- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp
 +++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp
 @@ -22,6 +22,73 @@
@@ -2007,7 +2017,18 @@ index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67
                  swapStale = true;
              // the first frame seen on screen with a frame limit: the swapchain is made again, for target times
              if (seen && !presentsSeen)
-@@ -1728,7 +1840,7 @@ VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *n
+@@ -1270,6 +1382,10 @@ void BeginRendering()
+     VkCommandBuffer cmd = Cmd();
+     if (rendering)
+         return;
++#ifdef __ANDROID__
++    if (!currentTarget)
++        PrepareBackBufferReads();
++#endif
+     VKImage *color = TargetColor(currentTarget);
+     VKImage *depth = TargetDepth(currentTarget);
+     if (!currentTarget && backSamples > VK_SAMPLE_COUNT_1_BIT)
+@@ -1728,7 +1844,7 @@ VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *n
  }
  
  VKImage *BackColor() { return &backColor; }
@@ -2016,7 +2037,7 @@ index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67
  VKImage *BackDepth() { return &backDepth; }
  VkSampleCountFlagBits BackSamples() { return backSamples; }
  
-@@ -1812,6 +1924,9 @@ bool Fail(const char *format, ...)
+@@ -1812,6 +1928,9 @@ bool Fail(const char *format, ...)
      vsnprintf(reason, sizeof(reason), format, args);
      va_end(args);
      fprintf(stderr, "renderer: Vulkan can't start: %s\n", reason);
@@ -2026,7 +2047,7 @@ index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67
      if (device)
      {
          vkDeviceWaitIdle(device);
-@@ -1895,7 +2010,22 @@ bool Open()
+@@ -1895,7 +2014,22 @@ bool Open()
          }
          return Fail("vkCreateInstance failed (%s, %d)", ResultName(result), (int)result);
      }
@@ -2049,7 +2070,7 @@ index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67
      {
          surface = VK_NULL_HANDLE;
          return Fail("no Vulkan surface on the window (SDL_Vulkan_CreateSurface: the window system and the driver don't "
-@@ -1979,6 +2109,10 @@ bool Open()
+@@ -1979,6 +2113,10 @@ bool Open()
      if (!physicalDevice)
          return Fail("no usable Vulkan device (%s)",
                      rejected.empty() ? "GTASA_PORT_VULKAN_DEVICE names no device" : rejected.c_str());
@@ -2060,7 +2081,7 @@ index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67
      vkGetPhysicalDeviceFeatures(physicalDevice, &features);
      float priority = 1.0f;
      VkDeviceQueueCreateInfo queueInfo = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-@@ -2085,6 +2219,18 @@ bool Open()
+@@ -2085,6 +2223,18 @@ bool Open()
          return Fail("the Vulkan device (%s) doesn't open with dynamic rendering and push descriptors (%s, %d)",
                      properties.deviceName, ResultName(result), (int)result);
      }
@@ -2079,7 +2100,7 @@ index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67
      vkGetDeviceQueue(device, queueFamily, 0, &queue);
      MemoryInit();
      CacheInit();
-@@ -2217,6 +2363,11 @@ bool Open()
+@@ -2217,6 +2367,11 @@ bool Open()
      if (openFailure[0])
          return Fail("%s", openFailure);
      opening = false;
@@ -2091,7 +2112,7 @@ index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67
      return true;
  }
  
-@@ -2228,6 +2379,21 @@ bool PortRendererCreateContext()
+@@ -2228,6 +2383,21 @@ bool PortRendererCreateContext()
  {
      if (vk::device)
          return true;
@@ -2248,11 +2269,61 @@ index 5e25dbecd542d2bfe70087b3cd4dd07b5b3b1613..43894370945fb33af879594a4621aa85
          write.dstBinding = 1 + slot;
          write.descriptorCount = 1;
 diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp
-index b2e10a6ff2e370fa846f0725b9314d9c12f69ad3..41451ac4df7f646403ea513117d75253f7d5f826 100644
+index b2e10a6ff2e370fa846f0725b9314d9c12f69ad3..2baac0cc9b3ade1a419e51677fc254a293d80f36 100644
 --- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp
 +++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp
-@@ -622,6 +622,13 @@ static std::vector<VKRenderTarget *> liveTargets;
+@@ -302,6 +302,14 @@ void TargetSize(VKRenderTarget *target, unsigned &width, unsigned &height)
+     height = color->height;
+ }
  
++static void MakeTargetWritesVisible()
++{
++    Barrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
++            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
++            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++            VK_ACCESS_SHADER_READ_BIT);
++}
++
+ void PrepareTextures(VKShader *shader)
+ {
+     for (unsigned slot = 0; slot < 3; slot++)
+@@ -318,10 +326,7 @@ void PrepareTextures(VKShader *shader)
+         {
+             // a render target drawn to (or copied into), then sampled
+             EndRendering();
+-            Barrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+-                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+-                    VK_ACCESS_SHADER_READ_BIT);
++            MakeTargetWritesVisible();
+             tex->image.drawnTo = false;
+         }
+         tex->image.recorded = vkFrameSerial;
+@@ -620,8 +625,36 @@ void RQ_Command_rqTextureMip(char *&qData)
+ // the live render targets, whose colour images Smooth Gradients' change makes again (#5614, vk::TargetsSetFormat)
+ static std::vector<VKRenderTarget *> liveTargets;
+ 
++#ifdef __ANDROID__
++// Finish shadow-map dependencies before starting the main pass. Waiting
++// until the first shadow sample would split the full-size render pass on
++// tile GPUs. The global dependency covers all preceding target writes.
++void vk::PrepareBackBufferReads()
++{
++    bool written = false;
++    for (size_t i = 0; i < liveTargets.size(); ++i)
++    {
++        VKImage &image = liveTargets[i]->Texture()->image;
++        if (image.drawnTo)
++        {
++            written = true;
++            image.drawnTo = false;
++        }
++    }
++    if (written)
++        MakeTargetWritesVisible();
++}
++#endif
++
  // the target's colour image in the targets' format (vk::ColourFormat: R16G16B16A16_UNORM with Smooth Gradients' 16-bit
  // targets, unorm, which clamps as PC's 8-bit ones do; else R8G8B8A8_UNORM), cleared to transparent black
 +static VkFormat TargetFormat(VKRenderTarget *target, VkFormat scene)
@@ -2265,7 +2336,7 @@ index b2e10a6ff2e370fa846f0725b9314d9c12f69ad3..41451ac4df7f646403ea513117d75253
  static void MakeTargetColour(VKRenderTarget *target)
  {
      VKTexture *texture = target->Texture();
-@@ -630,7 +637,7 @@ static void MakeTargetColour(VKRenderTarget *target)
+@@ -630,7 +663,7 @@ static void MakeTargetColour(VKRenderTarget *target)
                                    VK_COMPONENT_SWIZZLE_IDENTITY,
                                    target->GetColorType() == TCT_RGB_565 ? VK_COMPONENT_SWIZZLE_ONE
                                                                          : VK_COMPONENT_SWIZZLE_IDENTITY};
@@ -2274,7 +2345,7 @@ index b2e10a6ff2e370fa846f0725b9314d9c12f69ad3..41451ac4df7f646403ea513117d75253
                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      VK_IMAGE_ASPECT_COLOR_BIT, &swizzle);
-@@ -646,7 +653,7 @@ void vk::TargetsSetFormat(VkFormat format)
+@@ -646,7 +679,7 @@ void vk::TargetsSetFormat(VkFormat format)
      for (size_t i = 0; i < liveTargets.size(); i++)
      {
          VKTexture *texture = liveTargets[i]->Texture();
@@ -2363,3 +2434,177 @@ index 93be45ac253f2d04bbd7ec4caf3e42c6a9b27386..e4f563b7846b3241c2454dec63faf089
  };
  
  // what a menu entry shows (sMenuEntry's m_nTextType): Android's up to the slots. PC has no SLOTAUTO and CP slots,
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.cpp b/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.cpp
+index c299672b77d1b37bb31eb7f8c4a590ce58a440ae..41fdd6d85f0ca1f8072df94fc70a28c33f36a1e8 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.cpp
++++ b/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.cpp
+@@ -96,6 +96,10 @@ RenderQueue::RenderQueue()
+     flushQueue = false;
+     finishQueue = false;
+     RQSelectedBackend();  // PC: the first linked, if none was selected
++#ifdef __ANDROID__
++    batchCommands = RQBackendWantsVulkanWindow();
++    publishedEnd = queueStart;
++#endif
+ #define RQCOMMAND(name, size) \
+     commands[name] = rqBackend.commands[name]; \
+     commandSizes[name] = size; \
+@@ -122,6 +126,15 @@ char *RenderQueue::ProcessCommand(char *curPointer)
+ 
+ void RenderQueue::Reset()
+ {
++#ifdef __ANDROID__
++    if (batchCommands)
++    {
++        // The producer waits for GraphicsFlushSemaphore before reusing storage.
++        renderPointer = mainPointer = mainWorkPointer = queueStart;
++        Publish();
++        return;
++    }
++#endif
+     if (useMutex)
+         OS_MutexObtain(commandMutex);
+     __sync_fetch_and_sub((u_native *)&mainPointer, mainPointer - queueStart);
+@@ -133,6 +146,19 @@ void RenderQueue::Reset()
+ 
+ bool RenderQueue::Process()
+ {
++#ifdef __ANDROID__
++    if (batchCommands && multiThread)
++    {
++        char *end = __atomic_load_n(&publishedEnd, __ATOMIC_ACQUIRE);
++        if (renderPointer == end)
++            return false;
++        char *cursor = renderPointer;
++        while (cursor < end)
++            cursor = ProcessCommand(cursor);
++        renderPointer = cursor;
++        return true;
++    }
++#endif
+     bool ret = false;
+     while (true)
+     {
+@@ -157,6 +183,10 @@ void RenderQueue::Flush()
+     if (multiThread)
+     {
+         unsigned long long start = rateTrace ? RQ_Nanoseconds() : 0;
++#ifdef __ANDROID__
++        if (batchCommands)
++            Publish();  // drain the tail even when it is smaller than one batch
++#endif
+         // PC: seen by the queue's thread before it sleeps, or it's woken (#4654)
+         __atomic_store_n(&flushQueue, true, __ATOMIC_SEQ_CST);
+         PortRenderQueueWake();
+@@ -179,6 +209,10 @@ void RenderQueue::Finish()
+     if (multiThread)
+     {
+         unsigned long long start = rateTrace ? RQ_Nanoseconds() : 0;
++#ifdef __ANDROID__
++        if (batchCommands)
++            Publish();  // drain the tail even when it is smaller than one batch
++#endif
+         // PC: seen by the queue's thread before it sleeps, or it's woken (#4654)
+         __atomic_store_n(&finishQueue, true, __ATOMIC_SEQ_CST);
+         PortRenderQueueWake();
+@@ -198,11 +232,16 @@ void RenderQueue::Finish()
+ // kill, each stored before the main thread's PortRenderQueueWake
+ static bool GraphicsThreadHasWork()
+ {
+-    return __atomic_load_n(&KillGraphicsThread, __ATOMIC_SEQ_CST) ||
+-           __atomic_load_n(&renderQueue->flushQueue, __ATOMIC_SEQ_CST) ||
+-           __atomic_load_n(&renderQueue->finishQueue, __ATOMIC_SEQ_CST) ||
+-           __atomic_load_n(&renderQueue->renderPointer, __ATOMIC_SEQ_CST) <
+-               __atomic_load_n(&renderQueue->mainPointer, __ATOMIC_SEQ_CST);
++    if (__atomic_load_n(&KillGraphicsThread, __ATOMIC_SEQ_CST) ||
++        __atomic_load_n(&renderQueue->flushQueue, __ATOMIC_SEQ_CST) ||
++        __atomic_load_n(&renderQueue->finishQueue, __ATOMIC_SEQ_CST))
++        return true;
++#ifdef __ANDROID__
++    if (renderQueue->batchCommands)
++        return renderQueue->renderPointer < __atomic_load_n(&renderQueue->publishedEnd, __ATOMIC_SEQ_CST);
++#endif
++    return __atomic_load_n(&renderQueue->renderPointer, __ATOMIC_SEQ_CST) <
++           __atomic_load_n(&renderQueue->mainPointer, __ATOMIC_SEQ_CST);
+ }
+ 
+ unsigned int GraphicsThread(void *data)
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.h b/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.h
+index ffccb3bbaaca7d76a8cc86d2369a8a55dced8e7e..11e67007a0a36975219c3575f6a2a0c04a63e4e1 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.h
++++ b/port/linux/renderer/RWMBR/SDK/rq/RenderQueue.h
+@@ -98,6 +98,18 @@ struct RenderQueue
+     char *mainPointer;
+     char *mainWorkPointer;
+     RQCommand curQueueingCommand;
++#ifdef __ANDROID__
++    // Vulkan has one producer and one consumer. mainPointer tracks complete
++    // commands for capacity checks. Publish only complete batches to the worker.
++    bool batchCommands;
++    char *publishedEnd;
++    void Publish()
++    {
++        // Pair with the worker's final check under the wake mutex. The store
++        // must precede PortRenderQueueWake's load of the sleeping flag.
++        __atomic_store_n(&publishedEnd, mainPointer, __ATOMIC_SEQ_CST);
++    }
++#endif
+     RenderQueue();
+     ~RenderQueue();
+     char *ProcessCommand(char *curPointer);
+@@ -107,6 +119,22 @@ struct RenderQueue
+     void Finish();
+     void ApplyQueued()
+     {
++#ifdef __ANDROID__
++        if (batchCommands && multiThread)
++        {
++            mainPointer = mainWorkPointer;
++            if (queueEnd - mainPointer < 1024)
++                Flush();
++            else if (mainPointer - __atomic_load_n(&publishedEnd, __ATOMIC_RELAXED) >= 8192 ||
++                     curQueueingCommand == rqSwapBuffers || curQueueingCommand == rqInit ||
++                     curQueueingCommand == rqReadPixels || curQueueingCommand == rqShutdown)
++            {
++                Publish();
++                PortRenderQueueWake();
++            }
++            return;
++        }
++#endif
+         if (useMutex)
+             OS_MutexObtain(commandMutex);
+ 
+diff --git a/port/linux/renderer/glue/rwmbr_custompipes.cpp b/port/linux/renderer/glue/rwmbr_custompipes.cpp
+index ad195cf99f560d969c5ff49be1d0c46c5df3970e..2c5ad7205556a316053edbc3573556dfeae2d287 100644
+--- a/port/linux/renderer/glue/rwmbr_custompipes.cpp
++++ b/port/linux/renderer/glue/rwmbr_custompipes.cpp
+@@ -14,6 +14,10 @@
+ #include "../RWMBR/SDK/world/pipe/p2/mbr/opengllights.h"
+ #include "../RWMBR/SDK/world/pipe/p2/mbr/openglpipe.h"
+ 
++#ifdef __ANDROID__
++bool RQBackendWantsVulkanWindow();
++#endif
++
+ namespace {
+ 
+ // RWMBR's default atomic instance callback (nodeOpenGLAtomicAllInOne.cpp's openglDefaultAtomicInstanceCB, as
+@@ -95,7 +99,16 @@ RwBool Instance(void *object, RxOpenGLMeshInstanceData *instanceData, const RwBo
+     if (texCoords1 && numTexCoords > 1 && RwHackNoCompressedTexCoords)
+         emu_ArraysVertexAttrib(VAT_TexCoord1, 2, GL_FLOAT, GL_FALSE, curOffset + sizeof(RwTexCoords));
+ 
+-    instanceData->emuArrayRef = emu_ArraysStore(reinstance ? GL_TRUE : GL_FALSE, GL_TRUE);
++    GLboolean cpuSide = reinstance ? GL_TRUE : GL_FALSE;
++#ifdef __ANDROID__
++    // A day/night prelight refresh replaces the complete building array.
++    // Keep that version resident until the next colour change instead of
++    // copying its vertices and indices through the queue on every draw.
++    if (reinstance && !texCoords1 && geometry->lockedSinceLastInst == rpGEOMETRYLOCKPRELIGHT &&
++        RQBackendWantsVulkanWindow())
++        cpuSide = GL_FALSE;
++#endif
++    instanceData->emuArrayRef = emu_ArraysStore(cpuSide, GL_TRUE);
+ 
+     return TRUE;
+ }

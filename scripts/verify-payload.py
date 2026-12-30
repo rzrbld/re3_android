@@ -64,6 +64,9 @@ def source_file(name):
 
 
 SA_PATCH_FILES = {
+    "port/linux/renderer/glue/rwmbr_custompipes.cpp",
+    "port/linux/renderer/RWMBR/SDK/rq/RenderQueue.h",
+    "port/linux/renderer/RWMBR/SDK/rq/RenderQueue.cpp",
     "src/Game/FrontEnd/Menus.h",
     "src/Game/FrontEnd/Menus.cpp",
     "src/Game/Core/Renderer.h",
