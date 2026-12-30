@@ -710,10 +710,10 @@ index 66903c2d0951ca4012b01ede4571d5a4c1992f38..55a375e1af64fad18a6565ee8cdd310e
          m_PrefsJoyLeftXInvert = false;
          m_PrefsJoyLeftYInvert = false;
 diff --git a/src/Game/Text/text.cpp b/src/Game/Text/text.cpp
-index 0d22aa9ebb95a18e55d21a9288dda4ea70d0db46..efe79934ed93ad3243ebbf01148a6e2e12840961 100644
+index 0d22aa9ebb95a18e55d21a9288dda4ea70d0db46..3c05505d79809a6cc27c9d35d17174186a70ad56 100644
 --- a/src/Game/Text/text.cpp
 +++ b/src/Game/Text/text.cpp
-@@ -732,6 +732,65 @@ void CText::Unload(bool8 bKeepMissionText)
+@@ -732,6 +732,63 @@ void CText::Unload(bool8 bKeepMissionText)
      }
  }
  
@@ -741,8 +741,6 @@ index 0d22aa9ebb95a18e55d21a9288dda4ea70d0db46..efe79934ed93ad3243ebbf01148a6e2e
 +        {"FED_SWK", "Skip", "Omitir"},
 +        {"FED_SWS", "Show", "Mostrar"},
 +        {"FED_EXT", "Extended draw distance", "Distancia ampliada"},
-+        {"FED_60", "60 FPS preset", "Perfil de 60 FPS"},
-+        {"FED_60Q", "Use 720p, low FX and 60 FPS?", "Usar 720p, FX bajos y 60 FPS?"},
 +        {"FED_SMG", "Smooth gradients", "Suavizar degradados"},
 +        {"FED_MNS", "Menu style", "Estilo del men\252"},
 +        {"FED_HAS", "HUD aspect", "Formato del HUD"},
@@ -779,7 +777,7 @@ index 0d22aa9ebb95a18e55d21a9288dda4ea70d0db46..efe79934ed93ad3243ebbf01148a6e2e
  char *CText::Get(const char *Ident)
  {
      char *pReturnText;
-@@ -757,6 +816,11 @@ char *CText::Get(const char *Ident)
+@@ -757,6 +814,11 @@ char *CText::Get(const char *Ident)
              return pReturnText;
      }
  
@@ -1221,7 +1219,7 @@ index 04cd67cbafab77ccfce07e4dc59882c6f0700876..4bf5def35d3a36b8f5b132052d706564
  
  // An ini file's lines as they are: comments, blank lines, lines that aren't settings and keys this build doesn't know
 diff --git a/src/Game/FrontEnd/Frontend_PC.cpp b/src/Game/FrontEnd/Frontend_PC.cpp
-index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..f46674bfb3ed5d29650061f796c7a273c1f9d974 100644
+index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..aaaacb06235be47c1c8e9756def4ebffc4bde59d 100644
 --- a/src/Game/FrontEnd/Frontend_PC.cpp
 +++ b/src/Game/FrontEnd/Frontend_PC.cpp
 @@ -417,7 +417,7 @@ RwInt32 SavedResolutionMode()
@@ -1284,16 +1282,16 @@ index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..f46674bfb3ed5d29650061f796c7a273
      if (test && *test)
          return atoi(test) != 0;
 -    return GetSmoothGradients() != 0;
-+    return GetSmoothGradients();
- }
- 
+-}
+-
 -// the row's toggle, and Display Setup's Restore Defaults (on)
 -static void SetSmoothGradients(bool8 on)
 -{
 -    ChosenSmoothGradients = on ? 1 : 0;
 -    WriteRegistryString("SmoothGradients", on ? "1" : "0");
--}
--
++    return GetSmoothGradients();
+ }
+ 
 -// Display's HUD page (the user's request, 2026-12-14): HUD Aspect, 4:3 (0, the default: the HUD in the 4:3 box in the
 +// Display's HUD page (the user's request, 2026-12-14): HUD Aspect, 4:3 (0: the HUD in the 4:3 box in the
  // middle, #5554) or Widescreen (1: each element at the screen's own edge, at its 4:3 shape), and HUD Scale, 50% to
@@ -1366,7 +1364,7 @@ index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..f46674bfb3ed5d29650061f796c7a273
          break;
      }
  }
-@@ -1133,8 +1128,56 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
+@@ -1133,8 +1128,18 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
      case MENUOPT_ONOFF_VSYNC:
          SetVerticalSync(!GetVerticalSync());  // kept in sa.ini ([Display] VerticalSync)
          break;
@@ -1374,44 +1372,6 @@ index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..f46674bfb3ed5d29650061f796c7a273
 +    case MENUOPT_EXTENDED_DISTANCE:
 +        CRenderer::SetExtendedDistance(!CRenderer::GetExtendedDistance());
 +        break;
-+    case MENUOPT_APPLY_PERFORMANCE:
-+    {
-+        // A one-time choice, not a graphics override. Keep the current mode
-+        // on displays without 720p. Never use a hardcoded mode index.
-+        const RwInt32 previous = m_PrefsResolution;
-+        RwVideoMode mode;
-+        for (RwInt32 i = 1; i < RwEngineGetNumVideoModes(); ++i)
-+        {
-+            if (RwEngineGetVideoModeInfo(&mode, i) && mode.width == 1280 && mode.height == 720 && mode.depth == 32)
-+            {
-+                m_PrefsResolution = i;
-+                break;
-+            }
-+        }
-+        ChosenFrameLimit = 60;
-+        m_PrefsFrameLimiter = false;
-+        SetVerticalSync(false);
-+        SetFramePacing(false);
-+        m_PrefsLOD = LOD_DEFAULT;
-+        CRenderer::SetLodDistanceScale(m_PrefsLOD);
-+        CRenderer::SetExtendedDistance(false);
-+        g_fx.SetFxQuality(FX_QUALITY_LOW);
-+        SetSmoothGradients(2);
-+        m_PrefsAntiAliasing = m_PrefsAntiAliasingDisp = 1;
-+        SetFxaaSetting(false);
-+        RwD3D9ChangeMultiSamplingLevels(m_PrefsAntiAliasing);
-+        CSettings__SetCurrentVideoMode(m_PrefsResolution);
-+        if (RwEngineGetCurrentVideoMode() != m_PrefsResolution)
-+        {
-+            m_PrefsResolution = previous;
-+            CSettings__SetCurrentVideoMode(previous);
-+        }
-+        m_PrefsResolutionDisp = m_PrefsResolution;
-+        CPostEffects::DoScreenModeDependentInitializations();
-+        SaveSettings();
-+        SwitchToNewScreen(SCR_DISPLAY_ADVANCED);
-+        break;
-+    }
 +#endif
      case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
 -        SetSmoothGradients(!GetSmoothGradients());  // kept in sa.ini (#5614)
@@ -2363,88 +2323,42 @@ index c9257e93155aa5a7a0f784603caeddd7ccb9b6ad..e36ab31099d1904601ddc9d599ca9972
      static void SetLodDistanceScale(float scale) { ms_lodDistScale = scale; }
      static float GetLodDistanceScale() { return ms_lodDistScale; }
      // new (#5729): Renderer.cpp's SetupDrawDistances has their comment
-diff --git a/src/Game/FrontEnd/Frontend_PS2.cpp b/src/Game/FrontEnd/Frontend_PS2.cpp
-index b47c6ffb923591d40cf5bbb3e260abf3faca68fe..b0f8619675b1194b6ec1fe3f5a3b9dff52f1df7c 100644
---- a/src/Game/FrontEnd/Frontend_PS2.cpp
-+++ b/src/Game/FrontEnd/Frontend_PS2.cpp
-@@ -169,7 +169,11 @@ static bool8 bScreensPS2Built;
- // Display's pages and their Restore Defaults (#5683): PC's screens, drawn as the Display tab's page (PS2IsSubPage)
- static const int8 PS2SubPages[] = {SCR_DISPLAY_SCREEN,  SCR_DISPLAY_ADVANCED, SCR_DISPLAY_INTERFACE, SCR_DISPLAY_OTHER,
-                                    SCR_DEFAULT_DISPLAY, SCR_DEFAULT_GRAPHICS, SCR_DEFAULT_INTERFACE, SCR_DEFAULT_OTHER,
--                                   SCR_DISPLAY_HUD,     SCR_DEFAULT_HUD,      SCR_DISPLAY_SUBTITLES, SCR_DEFAULT_SUBTITLES};
-+                                   SCR_DISPLAY_HUD,     SCR_DEFAULT_HUD,      SCR_DISPLAY_SUBTITLES, SCR_DEFAULT_SUBTITLES,
-+#ifdef __ANDROID__
-+                                   SCR_ANDROID_PERFORMANCE,
-+#endif
-+};
- 
- // a Display page's rows in the PS2's places: its settings 25 apart from 130, as the Display page's were, then Restore
- // Defaults and Back below them (PC's are 30 apart from 127, with Back at 360, where the PS2's tabs are). Restore
 diff --git a/src/Game/FrontEnd/Menus.cpp b/src/Game/FrontEnd/Menus.cpp
-index 4fbf99dfe93b1db8eeed9af17c55a954f29d4fac..30ecbe1ad30adff3956481e2a9370abde1253f8a 100644
+index 4fbf99dfe93b1db8eeed9af17c55a954f29d4fac..5a689f554950060310837a73bf4dd03fe57e0d04 100644
 --- a/src/Game/FrontEnd/Menus.cpp
 +++ b/src/Game/FrontEnd/Menus.cpp
-@@ -295,6 +295,10 @@ sMenuScreen aScreensPC[NUM_MENU_SCREENS] = {
+@@ -295,6 +295,9 @@ sMenuScreen aScreensPC[NUM_MENU_SCREENS] = {
           {MENUOPT_ANTIALIASING, "FED_AAS", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_ONOFF_MIPMAP, "FED_MIP", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_ONOFF_SMOOTH_GRADIENTS, "FED_SMG", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
 +#ifdef __ANDROID__
 +         {MENUOPT_EXTENDED_DISTANCE, "FED_EXT", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
-+         {MENUOPT_JUMP, "FED_60", TI_ENTER, SCR_ANDROID_PERFORMANCE, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
 +#endif
           {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_GRAPHICS, 0, 320, 330, {MENU_ALIGN_CENTRE, 0}},
           {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
       }},
-@@ -507,7 +511,11 @@ sMenuScreen aScreensPC[NUM_MENU_SCREENS] = {
+@@ -507,7 +510,11 @@ sMenuScreen aScreensPC[NUM_MENU_SCREENS] = {
      // 48, 49, 50: the Graphics, Interface and Other pages' Restore Defaults, as the Screen page's (23)
      {"FED_GFX",
       SCR_DISPLAY_ADVANCED,
 +#ifdef __ANDROID__
-+     7,
++     6,
 +#else
       5,
 +#endif
       {
           {MENU_SUBTITLE, "FED_RDP", TI_STRING, 0, 0, 0, 0, {0, 0}},
           {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 215, {MENU_ALIGN_CENTRE, 0}},
-@@ -578,6 +586,16 @@ sMenuScreen aScreensPC[NUM_MENU_SCREENS] = {
-          {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_DISPLAY_SUBTITLES, 0, 320, 215, {MENU_ALIGN_CENTRE, 0}},
-          {MENUOPT_DEFAULT, "FEM_YES", TI_ENTER, SCR_DISPLAY_SUBTITLES, 0, 320, 240, {MENU_ALIGN_CENTRE, 0}},
-      }},
-+#ifdef __ANDROID__
-+    {"FED_60",
-+     SCR_DISPLAY_ADVANCED,
-+     6,
-+     {
-+         {MENU_SUBTITLE, "FED_60Q", TI_STRING, 0, 0, 0, 0, {0, 0}},
-+         {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 215, {MENU_ALIGN_CENTRE, 0}},
-+         {MENUOPT_APPLY_PERFORMANCE, "FEM_YES", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 240, {MENU_ALIGN_CENTRE, 0}},
-+     }},
-+#endif
- };
- 
- // the table in use (#5680): PC's until the menu style is read (Frontend_PS2.cpp's UseMenuStyleTable)
 diff --git a/src/Game/FrontEnd/Menus.h b/src/Game/FrontEnd/Menus.h
-index 93be45ac253f2d04bbd7ec4caf3e42c6a9b27386..2d7916e1599e403ab51ebc574ce7cb2e7357d389 100644
+index 93be45ac253f2d04bbd7ec4caf3e42c6a9b27386..e4f563b7846b3241c2454dec63faf0894b7ab49e 100644
 --- a/src/Game/FrontEnd/Menus.h
 +++ b/src/Game/FrontEnd/Menus.h
-@@ -72,6 +72,9 @@ enum
-     // Restore Defaults
-     SCR_DISPLAY_SUBTITLES,
-     SCR_DEFAULT_SUBTITLES,
-+#ifdef __ANDROID__
-+    SCR_ANDROID_PERFORMANCE,
-+#endif
-     NUM_MENU_SCREENS,  // real name unknown: the tables' size
- };
- 
-@@ -195,6 +198,10 @@ enum
+@@ -195,6 +195,9 @@ enum
      MENUOPT_SUBTITLE_OPACITY,
      // Display's Screen page's Start-up Window row, Show or Skip (Frontend_PC.cpp's GetSkipDeviceWindow), not PC's
      MENUOPT_STARTUP_WINDOW,
 +#ifdef __ANDROID__
 +    MENUOPT_EXTENDED_DISTANCE,
-+    MENUOPT_APPLY_PERFORMANCE,
 +#endif
  };
  
