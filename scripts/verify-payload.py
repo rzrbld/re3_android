@@ -64,6 +64,11 @@ def source_file(name):
 
 
 SA_PATCH_FILES = {
+    "src/Game/FrontEnd/Menus.h",
+    "src/Game/FrontEnd/Menus.cpp",
+    "src/Game/FrontEnd/Frontend_PS2.cpp",
+    "src/Game/Core/Renderer.h",
+    "src/Game/Core/Renderer.cpp",
     "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp",
     "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKState.cpp",
     "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp",
