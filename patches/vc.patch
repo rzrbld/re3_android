@@ -2947,3 +2947,69 @@ index a33e9d90bf5a741e6219cb92b0aa62a780c03a98..21152e4e55e191c1117d1ae10237c392
  }
  
  bool
+diff --git a/src/control/Script4.cpp b/src/control/Script4.cpp
+index 16a4ddae7bde56b8a840dc27307379713d673a82..eff4139553ad1eae9a41ea8afa65b9db9c46f0c7 100644
+--- a/src/control/Script4.cpp
++++ b/src/control/Script4.cpp
+@@ -58,6 +58,41 @@ static bool IsSlideObjectUsedWrongByScript(const CVector& posTarget, const CVect
+ }
+ #endif
+ 
++#ifdef __ANDROID__
++// A scripted exit uses a fixed world point. The car can coast past its
++// expected stop at a different frame rate (e.g. the Ocean Beach opening).
++// Keep the requested side and height, but clear the parked car's flank.
++static void ClearPlayerExit(CPed *ped, CVehicle *car, CVector &pos)
++{
++	if (ped != FindPlayerPed() || !car || !car->IsCar() ||
++	    car->GetUp().z < 0.95f || car->GetMoveSpeed().MagnitudeSqr() > SQR(0.1f))
++		return;
++
++	const CBox &box = car->GetColModel()->boundingBox;
++	const CVector delta = pos - car->GetPosition();
++	const float x = DotProduct(delta, car->GetRight());
++	const float y = DotProduct(delta, car->GetForward());
++	const float z = DotProduct(delta, car->GetUp());
++	if (y < box.min.y || y > box.max.y || z < box.min.z || z > box.max.z)
++		return;
++
++	const float clearance = 0.355f; // CPed::PositionPedOutOfCollision
++	const float side = x < 0.0f ? box.min.x - clearance : box.max.x + clearance;
++	if (Abs(x) >= Abs(side) || Abs(side - x) > 1.0f)
++		return;
++
++	CVector candidate = pos + car->GetRight() * (side - x);
++	bool found = false;
++	float ground = CWorld::FindGroundZFor3DCoord(candidate.x, candidate.y, pos.z, &found);
++	if (!found || Abs(ground + ped->GetDistanceFromCentreOfMassToBaseOfModel() - pos.z) > 0.5f)
++		return;
++	candidate.z = ground + ped->GetDistanceFromCentreOfMassToBaseOfModel();
++	if (CWorld::GetIsLineOfSightClear(pos, candidate, true, false, false, true, false, false) &&
++	    !CWorld::TestSphereAgainstWorld(candidate, clearance, ped, true, true, true, true, false, false))
++		pos = candidate;
++}
++#endif
++
+ int8 CRunningScript::ProcessCommands800To899(int32 command)
+ {
+ 	CMatrix tmp_matrix;
+@@ -780,6 +815,9 @@ int8 CRunningScript::ProcessCommands800To899(int32 command)
+ 		CVector pos = *(CVector*)&ScriptParams[1];
+ 		if (pos.z <= MAP_Z_LOW_LIMIT)
+ 			pos.z = CWorld::FindGroundZForCoord(pos.x, pos.y);
++#ifdef __ANDROID__
++		CVehicle *exitVehicle = pPed->bInVehicle ? pPed->m_pMyVehicle : nil;
++#endif
+ 		if (pPed->bInVehicle){
+ 			if (pPed->m_pMyVehicle->bIsBus)
+ 				pPed->bRenderPedInCar = true;
+@@ -841,6 +879,9 @@ int8 CRunningScript::ProcessCommands800To899(int32 command)
+ 		pPed->SetMoveState(PEDMOVE_NONE);
+ 		CAnimManager::BlendAnimation(pPed->GetClump(), pPed->m_animGroup, ANIM_STD_IDLE, 1000.0f);
+ 		pos.z += pPed->GetDistanceFromCentreOfMassToBaseOfModel();
++#ifdef __ANDROID__
++		ClearPlayerExit(pPed, exitVehicle, pos);
++#endif
+ 		pPed->Teleport(pos);
+ 		CTheScripts::ClearSpaceForMissionEntity(pos, pPed);
+ 		return 0;

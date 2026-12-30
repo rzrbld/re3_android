@@ -1,5 +1,5 @@
 diff --git a/port/linux/CMakeLists.txt b/port/linux/CMakeLists.txt
-index f239e04..128ecad 100644
+index f239e04299e3dfeb407f50296bffa4c5d2e01cd7..eb53b9ad4ec55368363cba21172248982561fcaa 100644
 --- a/port/linux/CMakeLists.txt
 +++ b/port/linux/CMakeLists.txt
 @@ -16,6 +16,9 @@
@@ -22,7 +22,30 @@ index f239e04..128ecad 100644
  find_package(PkgConfig)
  if(PKG_CONFIG_FOUND)
    # and ogg's headers, which vorbis/codec.h includes (vorbis.pc has ogg as a private requirement only, so pkg-config's
-@@ -533,6 +539,12 @@ if(NOT VORBISFILE_FOUND)
+@@ -365,7 +371,12 @@ if(GTASA_PORT_RENDERER STREQUAL "gles2" AND NOT GL_BACKEND_FOUND AND NOT METAL_F
+ endif()
+ set(VULKAN_FOUND OFF)
+ if(GL_BACKEND_FOUND AND NOT GTASA_PORT_VULKAN STREQUAL "off")
+-  pkg_check_modules(VULKAN IMPORTED_TARGET vulkan)
++  if(ANDROID)
++    # The NDK provides headers. Resolve entry points from the launcher's chosen loader.
++    set(VULKAN_FOUND TRUE)
++  else()
++    pkg_check_modules(VULKAN IMPORTED_TARGET vulkan)
++  endif()
+ endif()
+ if(GTASA_PORT_VULKAN STREQUAL "on" AND NOT VULKAN_FOUND)
+   message(FATAL_ERROR "GTASA_PORT_VULKAN is on, but SDL2 or vulkan isn't found")
+@@ -432,7 +443,7 @@ if(GL_BACKEND_FOUND OR METAL_FOUND)
+       string(APPEND RQ_BACKEND_LIST " RQ_BACKEND(\"${name}\", ${prefix})")
+       add_library(gtasa_rq_${name} OBJECT ${${sources}} ${RQ_DIR}/RQBackendTable.cpp)
+       target_link_libraries(gtasa_rq_${name} PRIVATE gtasa_port_flags gtasa_glad PkgConfig::SDL2)
+-      if(vulkan_window)
++      if(vulkan_window AND NOT ANDROID)
+         target_link_libraries(gtasa_rq_${name} PRIVATE PkgConfig::VULKAN)
+         target_compile_definitions(gtasa_rq_${name} PRIVATE GTASA_VULKAN_SHADERC_RUNTIME)
+       endif()
+@@ -533,6 +544,12 @@ if(NOT VORBISFILE_FOUND)
    # no (i386) libvorbisfile: PC's Vorbis streams open as failed until it's there (docs/linux-port.md#dependencies)
    list(APPEND PLATFORM_SOURCES stubs/vorbis_null.c)
  endif()
@@ -35,7 +58,20 @@ index f239e04..128ecad 100644
  add_library(gtasa_platform OBJECT ${PLATFORM_SOURCES})
  # the build's git description for the crash and hang reports (#5619): the tag, the commits since and the commit, at the
  # configure (a build folder that's built again without one keeps its first)
-@@ -604,8 +616,15 @@ if((FFMPEG_FOUND OR USERTRACKS_FFMPEG) AND NOT APPLE)
+@@ -569,8 +586,10 @@ if(VULKAN_FOUND)
+   # the window made for Vulkan, and its surface (platform/window_sdl2.cpp)
+   set_property(SOURCE platform/window_sdl2.cpp APPEND PROPERTY COMPILE_DEFINITIONS GTASA_PORT_VULKAN)
+   # and its render check (GTASA_PORT_RENDER_CHECK, #4718)
+-  target_sources(gtasa_platform PRIVATE platform/render_check_vulkan.cpp)
+-  target_link_libraries(gtasa_platform PRIVATE PkgConfig::VULKAN)
++  if(NOT ANDROID)
++    target_sources(gtasa_platform PRIVATE platform/render_check_vulkan.cpp)
++    target_link_libraries(gtasa_platform PRIVATE PkgConfig::VULKAN)
++  endif()
+ endif()
+ if(OPENAL_FOUND)
+   target_link_libraries(gtasa_platform PRIVATE PkgConfig::OPENAL)
+@@ -604,8 +623,15 @@ if((FFMPEG_FOUND OR USERTRACKS_FFMPEG) AND NOT APPLE)
  endif()
  
  # The game: every port unit, RenderWare, the libraries and the platform layer
@@ -54,16 +90,20 @@ index f239e04..128ecad 100644
  # starts and stops it (platform/osw_linux.cpp). Its own target, with its own C++ standard, built for this port's arch
 diff --git a/port/linux/android.cmake b/port/linux/android.cmake
 new file mode 100644
-index 0000000..f0d100e
+index 0000000000000000000000000000000000000000..706dfc129deaef8b29ec1b2eae262eaaf7d90a74
 --- /dev/null
 +++ b/port/linux/android.cmake
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,31 @@
 +# Use the launcher's SDL/OpenAL and the bundled Xiph sources. No desktop
 +# pkg-config libraries, user-track decoder, movie player or native mods.
 +set(CMAKE_CXX_STANDARD 98)
 +set(GTASA_PORT_MOVIES null)
 +set(GTASA_PORT_USERTRACKS null)
-+set(GTASA_PORT_VULKAN off)
++if(RE3_WITH_VULKAN)
++  set(GTASA_PORT_VULKAN on)
++else()
++  set(GTASA_PORT_VULKAN off)
++endif()
 +set(SDL2_FOUND TRUE)
 +set(OPENAL_FOUND TRUE)
 +set(VORBISFILE_FOUND TRUE)
@@ -87,12 +127,15 @@ index 0000000..f0d100e
 +add_library(PkgConfig::VORBISFILE ALIAS sa_vorbis)
 diff --git a/port/linux/platform/android.cpp b/port/linux/platform/android.cpp
 new file mode 100644
-index 0000000..d323c4c
+index 0000000000000000000000000000000000000000..dccac1c8bc339ed8ee8391b25c7875773fb64a7e
 --- /dev/null
 +++ b/port/linux/platform/android.cpp
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,47 @@
 +#include "platform.h"
 +#include <SDL.h>
++#include <string.h>
++
++const char *PortRendererFailure();
 +#include <stdio.h>
 +#include <stdlib.h>
 +
@@ -105,8 +148,10 @@ index 0000000..d323c4c
 +extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char **argv)
 +{
 +    // SaActivity supplies the data root and the app-private per-title folder.
-+    if (argc != 3 || !argv[1][0] || !argv[2][0])
++    if ((argc != 3 && argc != 4) || !argv[1][0] || !argv[2][0])
 +        return 1;
++    const bool vulkan = argc == 4 && strcmp(argv[3], "vulkan") == 0;
++    setenv("GTASA_RENDERER", vulkan ? "vulkan" : "gles2", 1);
 +    setenv("GTASA_DATA", argv[1], 1);
 +    setenv("GTASA_USER_DIR", argv[2], 1);
 +    setenv("HOME", argv[2], 1);
@@ -117,7 +162,11 @@ index 0000000..d323c4c
 +        std::string path = std::string(argv[2]) + "/last_error.txt";
 +        FILE *report = fopen(path.c_str(), "w");
 +        if (report) {
-+            fprintf(report, "Check the San Andreas PC 1.0 data folder and GLES support. %s", SDL_GetError());
++            if (vulkan)
++                fprintf(report, "SA needs Vulkan 1.3, dynamic rendering and push descriptors. %s",
++                        PortRendererFailure()[0] ? PortRendererFailure() : SDL_GetError());
++            else
++                fprintf(report, "Check the San Andreas PC 1.0 data folder and GLES support. %s", SDL_GetError());
 +            fclose(report);
 +        }
 +    }
@@ -733,7 +782,7 @@ index 0d22aa9..da41a62 100644
      memcpy(GxtErrorString, ErrorString, sizeof(GxtErrorString));
      return GxtErrorString;
 diff --git a/port/linux/renderer/glue/smooth_glsl.h b/port/linux/renderer/glue/smooth_glsl.h
-index f11d72627f768860d76fa2e08811c5180781c913..c7bb27727f65aa61c4112552afc9184c60b7c0ff 100644
+index f11d72627f768860d76fa2e08811c5180781c913..7712982bb81c7e3ecd243afa4097fc5b0b1af19f 100644
 --- a/port/linux/renderer/glue/smooth_glsl.h
 +++ b/port/linux/renderer/glue/smooth_glsl.h
 @@ -11,7 +11,36 @@
@@ -741,7 +790,7 @@ index f11d72627f768860d76fa2e08811c5180781c913..c7bb27727f65aa61c4112552afc9184c
  #pragma once
  
 -#define PORT_SMOOTH_GLSL \
-+#if defined(__ANDROID__)
++#if defined(__ANDROID__) && !RQ_BACKEND_VULKAN_WINDOW
 +// Each channel has one row. A nearest fetch returns both 16-bit endpoints
 +// of one interval. Keep the same interpolation and noise as the PC shader.
 +static inline void PackSmoothTable(unsigned char *dst, const unsigned char *src)
@@ -1591,3 +1640,622 @@ index 8a0a7eb9d38ce514a3cb3a180e7bc371658aac0f..64e1b961a07c17024af9701525bb7bb7
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
          TargetTextureStorage(target, texture->GetWidth(), texture->GetHeight());
          // cleared, as a new target is
+diff --git a/port/linux/platform/window_sdl2.cpp b/port/linux/platform/window_sdl2.cpp
+index 0f73e355bc4ca0bc23f4d11f52aba5487b561894..06a9df716a69cf52632f35088351c0603bab8520 100644
+--- a/port/linux/platform/window_sdl2.cpp
++++ b/port/linux/platform/window_sdl2.cpp
+@@ -16,6 +16,9 @@
+ #include <SDL.h>
+ #if defined(GTASA_PORT_VULKAN)
+ #include <SDL_vulkan.h>
++#if defined(__ANDROID__)
++#include <SDL_syswm.h>
++#endif
+ #endif
+ #if defined(__APPLE__)
+ #include <SDL_metal.h>
+@@ -1277,6 +1280,18 @@ void PortWindowGetDrawableSize(int *width, int *height)
+ }
+ 
+ #if defined(GTASA_PORT_VULKAN)
++#if defined(__ANDROID__)
++// The selected loader must create the surface as well as the instance.
++struct ANativeWindow *PortAndroidVulkanWindow()
++{
++    SDL_SysWMinfo info = {};
++    SDL_VERSION(&info.version);
++    if (!window || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_ANDROID)
++        return NULL;
++    return info.info.android.window;
++}
++#endif
++
+ bool PortWindowVulkanInstanceExtensions(unsigned *count, const char **names)
+ {
+     return window && SDL_Vulkan_GetInstanceExtensions(window, count, names);
+@@ -1306,7 +1321,7 @@ int PortWindowRenderCheck()
+     // macOS: Metal's (render_check_metal.mm), its only renderer
+     return PortWindowMetalRenderCheck();
+ #endif
+-#if defined(GTASA_PORT_VULKAN)
++#if defined(GTASA_PORT_VULKAN) && !defined(__ANDROID__)
+     const char *renderer = getenv("GTASA_RENDERER");
+     if (renderer && strcmp(renderer, "vulkan") == 0) {
+         vulkanWindow = true;
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h
+index 091d62ede10e0d4ad8c9e74d58f44a97002622c6..b34a12b99a677f8743eaf61455cf3456c39fb800 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h
++++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h
+@@ -10,6 +10,18 @@
+ #pragma once
+ 
+ #include <vulkan/vulkan.h>
++#if defined(__ANDROID__)
++namespace SaVulkan {
++#define SA_VK_GLOBAL(name) extern PFN_##name name;
++#define SA_VK_INSTANCE(name) SA_VK_GLOBAL(name)
++#define SA_VK_DEVICE(name) SA_VK_GLOBAL(name)
++#include "SaVulkanFunctions.inc"
++#undef SA_VK_GLOBAL
++#undef SA_VK_INSTANCE
++#undef SA_VK_DEVICE
++} // namespace SaVulkan
++using namespace SaVulkan;
++#endif
+ 
+ #include <string>
+ #include <vector>
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp
+index 5918734ec81a34b49bd3624481f6c2422de7fed6..51caaef5a8f1aefc523149963efc043ae1b12d39 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp
++++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp
+@@ -194,10 +194,18 @@ bool BindForDraw(VkPrimitiveTopology topology)
+     if (!vk::PrepareDraw(shader, topology, strides, formats))
+         return false;
+     VkCommandBuffer cmd = vk::Cmd();
+-    for (unsigned i = 0; i < VAT_MAX; i++)
++    // Bind contiguous attributes in one driver call, skipping any unused slots.
++    for (unsigned i = 0; i < VAT_MAX;)
+     {
+-        if (buffers[i])
+-            vkCmdBindVertexBuffers(cmd, i, 1, &buffers[i], &offsets[i]);
++        if (!buffers[i])
++        {
++            i++;
++            continue;
++        }
++        unsigned first = i++;
++        while (i < VAT_MAX && buffers[i])
++            i++;
++        vkCmdBindVertexBuffers(cmd, first, i - first, &buffers[first], &offsets[first]);
+     }
+     return true;
+ }
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp
+index 62385400adb26bdf5ce1298a58f555677f8daeb3..3a67a23570f093223a240c9e8e231d67f11d9874 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp
++++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp
+@@ -22,6 +22,73 @@
+ #include "../../../../OSWrapper/OS_BASE/OS/OSThread.h"
+ #include "../../../../glue/renderer_glue.h"
+ 
++#if defined(__ANDROID__)
++#include <android/log.h>
++#include "AndroidVulkanDriver.h"
++
++ANativeWindow *PortAndroidVulkanWindow();
++
++namespace SaVulkan {
++// Keep the selected loader's global, instance and device commands together.
++// No direct references to loader symbols, even on Android API 24.
++static PFN_vkGetInstanceProcAddr getInstance;
++static PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR vkGetPhysicalDeviceSurfaceCapabilities2KHR;
++static bool custom;
++static bool canRetry;
++#define SA_VK_GLOBAL(name) PFN_##name name;
++#define SA_VK_INSTANCE(name) SA_VK_GLOBAL(name)
++#define SA_VK_DEVICE(name) SA_VK_GLOBAL(name)
++#include "SaVulkanFunctions.inc"
++#undef SA_VK_GLOBAL
++#undef SA_VK_INSTANCE
++#undef SA_VK_DEVICE
++
++static bool LoadGlobal(bool imported)
++{
++    custom = imported;
++    if (!(custom ? AndroidVulkanDriver::openCustom() : AndroidVulkanDriver::openSystem()))
++        return false;
++    getInstance = reinterpret_cast<PFN_vkGetInstanceProcAddr>(AndroidVulkanDriver::symbol("vkGetInstanceProcAddr"));
++    if (!getInstance)
++        return false;
++#define SA_VK_GLOBAL(name) if (!(name = (PFN_##name)getInstance(VK_NULL_HANDLE, #name))) return false;
++#define SA_VK_INSTANCE(name)
++#define SA_VK_DEVICE(name)
++#include "SaVulkanFunctions.inc"
++#undef SA_VK_GLOBAL
++#undef SA_VK_INSTANCE
++#undef SA_VK_DEVICE
++    return true;
++}
++
++static bool LoadInstance(VkInstance inst)
++{
++#define SA_VK_GLOBAL(name)
++#define SA_VK_INSTANCE(name) if (!(name = (PFN_##name)getInstance(inst, #name))) return false;
++#define SA_VK_DEVICE(name)
++#include "SaVulkanFunctions.inc"
++#undef SA_VK_GLOBAL
++#undef SA_VK_INSTANCE
++#undef SA_VK_DEVICE
++    vkGetPhysicalDeviceSurfaceCapabilities2KHR = (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR)
++        getInstance(inst, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
++    return true;
++}
++
++static bool LoadDevice(VkDevice dev)
++{
++#define SA_VK_GLOBAL(name)
++#define SA_VK_INSTANCE(name)
++#define SA_VK_DEVICE(name) if (!(name = (PFN_##name)vkGetDeviceProcAddr(dev, #name))) return false;
++#include "SaVulkanFunctions.inc"
++#undef SA_VK_GLOBAL
++#undef SA_VK_INSTANCE
++#undef SA_VK_DEVICE
++    return true;
++}
++} // namespace SaVulkan
++#endif
++
+ unsigned vkFrameSerial = 1;
+ 
+ // defined in rq/RenderQueue.cpp
+@@ -74,6 +141,21 @@ std::vector<VkImage> swapImages;
+ std::vector<VkImageView> swapViews;
+ std::vector<VkSemaphore> presentSemaphores;
+ bool swapStale;
++#if defined(__ANDROID__)
++bool compositorRotates;
++#endif
++// Portrait-native Android panels may report SUBOPTIMAL on every landscape
++// present with an identity pre-transform. Recreating that same swapchain
++// would drain both frames in flight each time. Size and mode changes are
++// handled separately, and OUT_OF_DATE always requires recreation.
++bool NeedsNewSwapchain(VkResult result)
++{
++#if defined(__ANDROID__)
++    if (compositorRotates && result == VK_SUBOPTIMAL_KHR)
++        return false;
++#endif
++    return result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR;
++}
+ bool swapVsync;
+ bool swapMailbox;
+ // Frame Pacing (#5588): the device was opened with VK_KHR_present_id and VK_KHR_present_wait; each present's id (one
+@@ -133,6 +215,9 @@ bool presentSmoothFailed, presentSmoothFxaaFailed;
+ VKImage smoothImage;
+ unsigned smoothSeen = ~0u;
+ bool smooth, highPrecision;
++bool mobileSupported;
++VkSampleCountFlags mobileSamples = VK_SAMPLE_COUNT_1_BIT;
++VkFormat sceneFormat = VK_FORMAT_R8G8B8A8_UNORM;
+ VkSampler nearestSampler, linearSampler;
+ int frameNumber;
+ unsigned long long lastPresent;
+@@ -299,7 +384,9 @@ VkSampler MakeSampler(VkFilter filter)
+ VkSampleCountFlagBits WantedSamples()
+ {
+     unsigned samples = PortRendererSamples();
+-    while (highPrecision && samples > 1 && !(highPrecisionSampleCounts & samples))
++    VkSampleCountFlags supported = sceneFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32
++                                       ? mobileSamples : highPrecisionSampleCounts;
++    while (highPrecision && samples > 1 && !(supported & samples))
+         samples >>= 1;
+     return (VkSampleCountFlagBits)samples;
+ }
+@@ -309,22 +396,18 @@ VkSampleCountFlagBits WantedSamples()
+ // (the back buffer by MakeBackBuffer, after)
+ void TakeSmoothGradients()
+ {
+-    bool wanted = PortRendererSmoothGradients();
+-    bool wantedHigh = wanted && highPrecisionSupported;
+-    if (wanted != smooth && trace)
+-    {
+-        if (!wanted)
+-            fprintf(stderr, "renderer: smooth gradients off: 8-bit targets, no dither\n");
+-        else if (wantedHigh)
+-            fprintf(stderr, "renderer: smooth gradients on: 16-bit targets (R16G16B16A16_UNORM), the swap dithered\n");
+-        else
+-            fprintf(stderr, "renderer: smooth gradients on: dither only, no 16-bit targets\n");
+-    }
+-    smooth = wanted;
+-    if (wantedHigh != highPrecision)
+-    {
+-        highPrecision = wantedHigh;
+-        TargetsSetFormat(ColourFormat());
++    int mode = PortRendererSmoothGradients();
++    smooth = mode != 0;
++    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
++    if (mode == 2 && mobileSupported)
++        format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
++    else if (mode == 1 && highPrecisionSupported)
++        format = VK_FORMAT_R16G16B16A16_UNORM;
++    if (format != sceneFormat)
++    {
++        sceneFormat = format;
++        highPrecision = format != VK_FORMAT_R8G8B8A8_UNORM;
++        TargetsSetFormat(format);
+     }
+ }
+ 
+@@ -378,7 +461,8 @@ void MakeBackBuffer()
+                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+     if (trace)
+         fprintf(stderr, "renderer: back buffer %ux%u, %u sample%s%s\n", width, height, (unsigned)samples,
+-                samples > VK_SAMPLE_COUNT_1_BIT ? "s" : "", highPrecision ? ", R16G16B16A16 (smooth gradients)" : "");
++                samples > VK_SAMPLE_COUNT_1_BIT ? "s" : "", sceneFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32
++                    ? ", RGB10_A2" : highPrecision ? ", R16G16B16A16 (smooth gradients)" : "");
+ }
+ 
+ // the sample counts the back buffer's colour and depth can both have, for the menu (render_null.cpp's
+@@ -415,6 +499,14 @@ void FindHighPrecision()
+         VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+     highPrecisionSupported = (formatProperties.optimalTilingFeatures & needed) == needed;
+     highPrecisionSampleCounts = highPrecisionSupported ? ColourSampleCounts(VK_FORMAT_R16G16B16A16_UNORM) | 1 : 1;
++#if defined(__ANDROID__)
++    // Mobile uses half the bandwidth of the 16-bit path, with the same dither.
++    const VkFormat packed = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
++    vkGetPhysicalDeviceFormatProperties(physicalDevice, packed, &formatProperties);
++    mobileSupported = (formatProperties.optimalTilingFeatures & needed) == needed;
++    if (mobileSupported)
++        mobileSamples = ColourSampleCounts(packed) | 1;
++#endif
+     PortRendererSetSmoothGradientsSupport(highPrecisionSupported,
+                                           "the device has no R16G16B16A16_UNORM targets that blend and filter");
+ }
+@@ -511,6 +603,12 @@ bool MakeSwapchain()
+     info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+     info.preTransform = caps.currentTransform;
++#if defined(__ANDROID__)
++    // SDL sizes the surface in display coordinates. Let Android rotate that
++    // landscape image for portrait-native panels, including reverse landscape.
++    if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
++        info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++#endif
+     info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+     if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+         info.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+@@ -537,6 +635,9 @@ bool MakeSwapchain()
+         vkDestroySwapchainKHR(device, swapchain, NULL);
+     swapchain = newSwapchain;
+     swapExtent = extent;
++#if defined(__ANDROID__)
++    compositorRotates = info.preTransform != caps.currentTransform;
++#endif
+     // a new swapchain's presents are waited for again, after waits that didn't come back on the last one
+     presentWaitTimeouts = 0;
+     swapchainLastId = 0;
+@@ -756,6 +857,17 @@ void ReadBack(VKImage &image, int x, int y, unsigned width, unsigned height, voi
+         for (size_t i = 0; i < (size_t)width * height * 4; i++)
+             to[i] = (unsigned char)((from[i] * 255u + 32767u) / 65535u);
+     }
++    else if (image.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
++    {
++        const uint32_t *from = (const uint32_t *)buffer.mapped;
++        unsigned char *to = (unsigned char *)pixels;
++        for (size_t i = 0; i < (size_t)width * height; i++)
++        {
++            for (unsigned c = 0; c < 3; c++)
++                *to++ = (unsigned char)((((from[i] >> (10 * c)) & 1023u) * 255u + 511u) / 1023u);
++            *to++ = (unsigned char)((from[i] >> 30) * 85u);
++        }
++    }
+     else
+         memcpy(pixels, buffer.mapped, (size_t)width * height * 4);
+     FreeBufferNow(buffer);
+@@ -881,7 +993,7 @@ void Present()
+                                   : VK_ERROR_OUT_OF_DATE_KHR;
+     PortWaitNote(NULL);
+     bool present = acquired == VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR;
+-    if (acquired == VK_SUBOPTIMAL_KHR || acquired == VK_ERROR_OUT_OF_DATE_KHR)
++    if (NeedsNewSwapchain(acquired))
+         swapStale = true;
+ 
+     VkCommandBuffer cmd = Cmd();
+@@ -1073,9 +1185,9 @@ void Present()
+         PortWaitNote("the present (vkQueuePresentKHR)");
+         VkResult presented = vkQueuePresentKHR(queue, &info);
+         PortWaitNote(NULL);
+-        if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR)
++        if (NeedsNewSwapchain(presented))
+             swapStale = true;
+-        else
++        else if (presented != VK_SUBOPTIMAL_KHR)
+             Check(presented, "vkQueuePresentKHR");
+         // Frame Pacing (#5588): a paced swap (FIFO or FIFO_RELAXED, the setting on) waits here until this frame is on
+         // screen, so the main thread's next frame (PortRendererWaitForPresent) starts as it's shown, with no frames
+@@ -1097,7 +1209,7 @@ void Present()
+             PortWaitNote(NULL);
+             seen = waited == VK_SUCCESS || waited == VK_SUBOPTIMAL_KHR;
+             seenAt = RQ_Nanoseconds();
+-            if (waited == VK_SUBOPTIMAL_KHR || waited == VK_ERROR_OUT_OF_DATE_KHR)
++            if (NeedsNewSwapchain(waited))
+                 swapStale = true;
+             // the first frame seen on screen with a frame limit: the swapchain is made again, for target times
+             if (seen && !presentsSeen)
+@@ -1728,7 +1840,7 @@ VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *n
+ }
+ 
+ VKImage *BackColor() { return &backColor; }
+-VkFormat ColourFormat() { return highPrecision ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_R8G8B8A8_UNORM; }
++VkFormat ColourFormat() { return sceneFormat; }
+ VKImage *BackDepth() { return &backDepth; }
+ VkSampleCountFlagBits BackSamples() { return backSamples; }
+ 
+@@ -1812,6 +1924,9 @@ bool Fail(const char *format, ...)
+     vsnprintf(reason, sizeof(reason), format, args);
+     va_end(args);
+     fprintf(stderr, "renderer: Vulkan can't start: %s\n", reason);
++#if defined(__ANDROID__)
++    __android_log_print(ANDROID_LOG_ERROR, "SaVulkan", "%s", reason);
++#endif
+     if (device)
+     {
+         vkDeviceWaitIdle(device);
+@@ -1895,7 +2010,22 @@ bool Open()
+         }
+         return Fail("vkCreateInstance failed (%s, %d)", ResultName(result), (int)result);
+     }
++#if defined(__ANDROID__)
++    if (!LoadInstance(instance))
++    {
++        auto destroy = (PFN_vkDestroyInstance)getInstance(instance, "vkDestroyInstance");
++        if (destroy)
++            destroy(instance, NULL);
++        instance = VK_NULL_HANDLE;
++        return Fail("incomplete Vulkan 1.3 instance entry points");
++    }
++    surfaceCapabilities2 = surfaceCapabilities2 && vkGetPhysicalDeviceSurfaceCapabilities2KHR;
++    VkAndroidSurfaceCreateInfoKHR surfaceInfo = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
++    surfaceInfo.window = PortAndroidVulkanWindow();
++    if (!surfaceInfo.window || vkCreateAndroidSurfaceKHR(instance, &surfaceInfo, NULL, &surface) != VK_SUCCESS)
++#else
+     if (!PortWindowCreateVulkanSurface(instance, &surface))
++#endif
+     {
+         surface = VK_NULL_HANDLE;
+         return Fail("no Vulkan surface on the window (SDL_Vulkan_CreateSurface: the window system and the driver don't "
+@@ -1979,6 +2109,10 @@ bool Open()
+     if (!physicalDevice)
+         return Fail("no usable Vulkan device (%s)",
+                     rejected.empty() ? "GTASA_PORT_VULKAN_DEVICE names no device" : rejected.c_str());
++#if defined(__ANDROID__)
++    if (custom && !AndroidVulkanDriver::importedLibraryMapped())
++        return Fail("the selected Vulkan driver was not loaded");
++#endif
+     vkGetPhysicalDeviceFeatures(physicalDevice, &features);
+     float priority = 1.0f;
+     VkDeviceQueueCreateInfo queueInfo = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+@@ -2085,6 +2219,18 @@ bool Open()
+         return Fail("the Vulkan device (%s) doesn't open with dynamic rendering and push descriptors (%s, %d)",
+                     properties.deviceName, ResultName(result), (int)result);
+     }
++#if defined(__ANDROID__)
++    if (!LoadDevice(device) || !vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetKHR"))
++    {
++        auto destroy = (PFN_vkDestroyDevice)vkGetDeviceProcAddr(device, "vkDestroyDevice");
++        if (destroy)
++            destroy(device, NULL);
++        device = VK_NULL_HANDLE;
++        return Fail("incomplete Vulkan 1.3 device entry points");
++    }
++    // Once caches and GPU allocations exist, recover on the next launch.
++    canRetry = false;
++#endif
+     vkGetDeviceQueue(device, queueFamily, 0, &queue);
+     MemoryInit();
+     CacheInit();
+@@ -2217,6 +2363,11 @@ bool Open()
+     if (openFailure[0])
+         return Fail("%s", openFailure);
+     opening = false;
++#if defined(__ANDROID__)
++    __android_log_print(ANDROID_LOG_INFO, "SaVulkan", "Vulkan %ux%u, color format %d, samples %d",
++                        backColor.width, backColor.height, (int)sceneFormat, (int)backSamples);
++    AndroidVulkanDriver::reportReady(properties);
++#endif
+     return true;
+ }
+ 
+@@ -2228,6 +2379,21 @@ bool PortRendererCreateContext()
+ {
+     if (vk::device)
+         return true;
++#if defined(__ANDROID__)
++    if (AndroidVulkanDriver::requested())
++    {
++        canRetry = true;
++        if (LoadGlobal(true) && vk::Open())
++            return true;
++        AndroidVulkanDriver::reportFallback();
++        if (!canRetry)
++            return false;
++        PortRendererFailed("%s", "");
++        vk::presentWait = false;
++    }
++    if (!LoadGlobal(false))
++        return vk::Fail("the Android Vulkan 1.3 loader is unavailable");
++#endif
+     return vk::Open();
+ }
+ 
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKState.cpp b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKState.cpp
+index 5e25dbecd542d2bfe70087b3cd4dd07b5b3b1613..43894370945fb33af879594a4621aa8525a48289 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKState.cpp
++++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKState.cpp
+@@ -47,6 +47,10 @@ struct GLState
+ GLState state;
+ bool dynamicDirty = true;
+ VkPipeline boundPipeline;
++// All game pipelines share one layout. Pushed bindings remain valid
++// until changed, the command buffer restarts, or the present pass runs.
++VkDescriptorImageInfo boundImages[3];
++VkDescriptorBufferInfo boundBlock;
+ std::map<std::string, VkPipeline> pipelines;
+ 
+ VkBlendFactor FactorFromRQ(RQBlendFactor factor)
+@@ -631,6 +635,47 @@ void InvalidateState()
+ {
+     dynamicDirty = true;
+     boundPipeline = VK_NULL_HANDLE;
++    boundBlock = {};
++    for (unsigned slot = 0; slot < 3; slot++)
++        boundImages[slot] = {};
++}
++
++// Consecutive meshes often differ only in uniforms or textures. Avoid
++// allocating and looking up an identical binary key for each one.
++static VkPipeline DrawPipeline(VKShader *shader, const PipelineState &st)
++{
++    static unsigned lastShader;
++    static PipelineState last;
++    if (boundPipeline && lastShader == shader->id && last.topology == st.topology &&
++        last.hasDepth == st.hasDepth && last.samples == st.samples && last.colorFormat == st.colorFormat &&
++        last.colorWriteMask == st.colorWriteMask && last.blend == st.blend &&
++        (!st.blend || (last.src == st.src && last.dst == st.dst && last.srcAlpha == st.srcAlpha &&
++                       last.dstAlpha == st.dstAlpha)) &&
++        !memcmp(last.formats, st.formats, sizeof(st.formats)) && !memcmp(last.strides, st.strides, sizeof(st.strides)))
++        return boundPipeline;
++    last = st;
++    lastShader = shader->id;
++    std::string key = PipelineKey(shader->id, st);
++    std::map<std::string, VkPipeline>::iterator found = pipelines.find(key);
++    if (found == pipelines.end())
++    {
++        // the warm-up thread's, if it has made it; else made here, and noted in the list for the next start
++        WarmDrain();
++        found = pipelines.find(key);
++    }
++    if (found == pipelines.end())
++    {
++        unsigned long long start = RQ_Nanoseconds();
++        VkPipeline made = MakePipeline(shader->vertexModule, shader->pixelModule, shader->id, st);
++        CachePipelineMade();
++        stats.pipelines++;
++        stats.pipelineNs += RQ_Nanoseconds() - start;
++        found = pipelines.insert(std::make_pair(key, made)).first;
++        CacheNotePipeline(EntryText(shader, st));
++    }
++    if (!found->second)
++        boundPipeline = VK_NULL_HANDLE;
++    return found->second;
+ }
+ 
+ bool PrepareDraw(VKShader *shader, VkPrimitiveTopology topology, const uint32_t *strides, const VkFormat *formats)
+@@ -645,7 +690,7 @@ bool PrepareDraw(VKShader *shader, VkPrimitiveTopology topology, const uint32_t
+     st.topology = topology;
+     st.hasDepth = hasDepth;
+     st.samples = samples;
+-    st.colorFormat = ColourFormat();
++    st.colorFormat = TargetColor(currentTarget)->format;
+     st.blend = state.blend;
+     st.src = state.src;
+     st.dst = state.dst;
+@@ -657,25 +702,7 @@ bool PrepareDraw(VKShader *shader, VkPrimitiveTopology topology, const uint32_t
+         st.formats[i] = formats[i];
+         st.strides[i] = formats[i] == VK_FORMAT_UNDEFINED ? 0 : strides[i];
+     }
+-    std::string key = PipelineKey(shader->id, st);
+-    std::map<std::string, VkPipeline>::iterator found = pipelines.find(key);
+-    if (found == pipelines.end())
+-    {
+-        // the warm-up thread's, if it has made it; else made here, and noted in the list for the next start
+-        WarmDrain();
+-        found = pipelines.find(key);
+-    }
+-    if (found == pipelines.end())
+-    {
+-        unsigned long long start = RQ_Nanoseconds();
+-        VkPipeline made = MakePipeline(shader->vertexModule, shader->pixelModule, shader->id, st);
+-        CachePipelineMade();
+-        stats.pipelines++;
+-        stats.pipelineNs += RQ_Nanoseconds() - start;
+-        found = pipelines.insert(std::make_pair(key, made)).first;
+-        CacheNotePipeline(EntryText(shader, st));
+-    }
+-    VkPipeline pipeline = found->second;
++    VkPipeline pipeline = DrawPipeline(shader, st);
+     if (!pipeline)
+         return false;
+     if (pipeline != boundPipeline)
+@@ -708,18 +735,28 @@ bool PrepareDraw(VKShader *shader, VkPrimitiveTopology topology, const uint32_t
+         uniforms.buffer = shader->blockBuffer;
+         uniforms.offset = shader->blockOffset;
+         uniforms.range = shader->block.size();
+-        VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+-        write.dstBinding = 0;
+-        write.descriptorCount = 1;
+-        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+-        write.pBufferInfo = &uniforms;
+-        writes[numWrites++] = write;
++        if (boundBlock.buffer != uniforms.buffer || boundBlock.offset != uniforms.offset ||
++            boundBlock.range != uniforms.range)
++        {
++            boundBlock = uniforms;
++            VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
++            write.dstBinding = 0;
++            write.descriptorCount = 1;
++            write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++            write.pBufferInfo = &uniforms;
++            writes[numWrites++] = write;
++        }
+     }
+     for (unsigned slot = 0; slot < 3; slot++)
+     {
+         if (!(shader->samplerMask & (1u << slot)))
+             continue;
+         TextureDescriptor(slot, images[slot]);
++        VkDescriptorImageInfo &bound = boundImages[slot];
++        if (bound.imageView == images[slot].imageView && bound.sampler == images[slot].sampler &&
++            bound.imageLayout == images[slot].imageLayout)
++            continue;
++        bound = images[slot];
+         VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+         write.dstBinding = 1 + slot;
+         write.descriptorCount = 1;
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp
+index b2e10a6ff2e370fa846f0725b9314d9c12f69ad3..41451ac4df7f646403ea513117d75253f7d5f826 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp
++++ b/port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp
+@@ -622,6 +622,13 @@ static std::vector<VKRenderTarget *> liveTargets;
+ 
+ // the target's colour image in the targets' format (vk::ColourFormat: R16G16B16A16_UNORM with Smooth Gradients' 16-bit
+ // targets, unorm, which clamps as PC's 8-bit ones do; else R8G8B8A8_UNORM), cleared to transparent black
++static VkFormat TargetFormat(VKRenderTarget *target, VkFormat scene)
++{
++    // Transparent camera textures need all eight alpha bits even on Mobile.
++    return scene == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && target->GetColorType() != TCT_RGB_565
++               ? VK_FORMAT_R8G8B8A8_UNORM : scene;
++}
++
+ static void MakeTargetColour(VKRenderTarget *target)
+ {
+     VKTexture *texture = target->Texture();
+@@ -630,7 +637,7 @@ static void MakeTargetColour(VKRenderTarget *target)
+                                   VK_COMPONENT_SWIZZLE_IDENTITY,
+                                   target->GetColorType() == TCT_RGB_565 ? VK_COMPONENT_SWIZZLE_ONE
+                                                                         : VK_COMPONENT_SWIZZLE_IDENTITY};
+-    vk::CreateImage(texture->image, texture->GetWidth(), texture->GetHeight(), 1, vk::ColourFormat(),
++    vk::CreateImage(texture->image, texture->GetWidth(), texture->GetHeight(), 1, TargetFormat(target, vk::ColourFormat()),
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                     VK_IMAGE_ASPECT_COLOR_BIT, &swizzle);
+@@ -646,7 +653,7 @@ void vk::TargetsSetFormat(VkFormat format)
+     for (size_t i = 0; i < liveTargets.size(); i++)
+     {
+         VKTexture *texture = liveTargets[i]->Texture();
+-        if (texture->image.format == format)
++        if (texture->image.format == TargetFormat(liveTargets[i], format))
+             continue;
+         if (liveTargets[i] == vk::currentTarget)
+             vk::EndRendering();

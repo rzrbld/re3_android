@@ -37,6 +37,7 @@ android {
     ndkVersion '26.3.11579264'
 
     defaultConfig {
+        buildConfigField 'boolean', 'WITH_VULKAN', (project.findProperty('re3Vulkan') ?: 'false').toBoolean().toString()
         applicationId "com.regta3.android"
         minSdk 24
         targetSdk 34

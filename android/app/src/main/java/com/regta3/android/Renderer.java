@@ -24,7 +24,8 @@ public enum Renderer {
     }
 
     public String library(Title title) {
-        return title.library + librarySuffix;
+        // SA selects the render queue backend inside the same engine library.
+        return title == Title.SA ? title.library : title.library + librarySuffix;
     }
 
     public boolean isAvailable(Context context, Title title) {
@@ -32,7 +33,13 @@ public enum Renderer {
             return true;
         }
         PackageManager pm = context.getPackageManager();
-        if (!pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, VULKAN_1_0)) {
+        if (!BuildConfig.WITH_VULKAN || !pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, VULKAN_1_0)) {
+            return false;
+        }
+        // An imported Adreno driver can expose a newer API than Android reports.
+        // SA checks 1.3, dynamic rendering and push descriptors on the chosen driver.
+        if (title == Title.SA && !pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION,
+                VULKAN_1_0 | (3 << 12)) && !DriverPackages.supported(context)) {
             return false;
         }
         File library = new File(context.getApplicationInfo().nativeLibraryDir,

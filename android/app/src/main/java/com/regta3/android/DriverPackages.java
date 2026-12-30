@@ -162,7 +162,7 @@ final class DriverPackages {
                 library = new File(manifest.getParentFile(), filename);
                 name = options.optString("name", filename).trim();
                 String version = options.optString("packageVersion").trim();
-                if (!version.isEmpty()) {
+                if (!version.isEmpty() && !name.endsWith(" " + version) && !name.equals(version)) {
                     name += " " + version;
                 }
             } else {

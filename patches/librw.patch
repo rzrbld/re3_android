@@ -2252,10 +2252,10 @@ index 0000000..c2e52b1
 +}
 diff --git a/src/vk/vkdevice.cpp b/src/vk/vkdevice.cpp
 new file mode 100644
-index 0000000..14bfe97
+index 0000000000000000000000000000000000000000..48a4fd794cd3bd17c22603aa673084d4aade4204
 --- /dev/null
 +++ b/src/vk/vkdevice.cpp
-@@ -0,0 +1,4580 @@
+@@ -0,0 +1,4619 @@
 +#include <stdio.h>
 +#include <stdarg.h>
 +
@@ -2467,6 +2467,8 @@ index 0000000..14bfe97
 +	Texture::Addressing addressU;
 +	Texture::Addressing addressV;
 +	float32 maxAnisotropy;
++	// A hint only. Retiring a view may move another descriptor into this slot.
++	uint32 descriptorHint;
 +	VkRaster *next;
 +};
 +
@@ -2597,6 +2599,12 @@ index 0000000..14bfe97
 +	VkExtent2D targetExtent;
 +	Rect targetRect;
 +	uint32 currentPipeline;
++	struct DrawBindings {
++		bool32 viewportValid, descriptorsValid;
++		Rect viewport;
++		uint32 stencilRef;
++		VkDescriptorSet textures[2];
++	} bound;
 +
 +	Frame frames[FRAMES_IN_FLIGHT];
 +	uint32 frameIndex;
@@ -4102,6 +4110,7 @@ index 0000000..14bfe97
 +	vkGlobals.targetExtent = target->extent;
 +	vkGlobals.renderPassActive = 1;
 +	vkGlobals.currentPipeline = UINT32_MAX;
++	vkGlobals.bound = {};
 +}
 +
 +static VkShaderModule
@@ -4154,7 +4163,9 @@ index 0000000..14bfe97
 +		info.maxAnisotropy = vkGlobals.physicalProperties.limits.maxSamplerAnisotropy;
 +	info.anisotropyEnable = info.maxAnisotropy > 1.0f;
 +	info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-+	info.maxLod = raster->numLevels > 1 ? (float)(raster->numLevels-1) : 0.0f;
++	// The image view already bounds its mip chain. A shared sampler must
++	// not inherit the first texture's mip count (often the 1x1 white raster).
++	info.maxLod = filter == Texture::NEAREST || filter == Texture::LINEAR ? 0.0f : VK_LOD_CLAMP_NONE;
 +	VkSampler sampler;
 +	if(vkCreateSampler(vkGlobals.device, &info, nil, &sampler) != VK_SUCCESS)
 +		return VK_NULL_HANDLE;
@@ -4178,10 +4189,17 @@ index 0000000..14bfe97
 +	VkSampler sampler = getSampler(natras, second);
 +	if(sampler == VK_NULL_HANDLE)
 +		return VK_NULL_HANDLE;
++	if(natras->descriptorHint < vkGlobals.descriptorCount){
++		const DescriptorEntry &hint = vkGlobals.descriptors[natras->descriptorHint];
++		if(hint.view == natras->view && hint.sampler == sampler)
++			return hint.set;
++	}
 +	for(uint32 i = 0; i < vkGlobals.descriptorCount; i++){
-+		DescriptorEntry &entry = vkGlobals.descriptors[i];
-+		if(entry.view == natras->view && entry.sampler == sampler)
++		const DescriptorEntry &entry = vkGlobals.descriptors[i];
++		if(entry.view == natras->view && entry.sampler == sampler){
++			natras->descriptorHint = i;
 +			return entry.set;
++		}
 +	}
 +	if(vkGlobals.descriptorCount >= MAX_DESCRIPTORS)
 +		return VK_NULL_HANDLE;
@@ -4208,7 +4226,7 @@ index 0000000..14bfe97
 +	vkUpdateDescriptorSets(vkGlobals.device, 1, &write, 0, nil);
 +	entry.view = natras->view;
 +	entry.sampler = sampler;
-+	vkGlobals.descriptorCount++;
++	natras->descriptorHint = vkGlobals.descriptorCount++;
 +	return entry.set;
 +}
 +
@@ -4514,6 +4532,12 @@ index 0000000..14bfe97
 +{
 +	Frame &frame = vkGlobals.frames[vkGlobals.frameIndex];
 +	uint32 *offsets = frame.uniformOffsets;
++	auto &bound = vkGlobals.bound;
++	const bool texturesChanged = !bound.descriptorsValid || bound.textures[0] != vkGlobals.textureSet ||
++	                             bound.textures[1] != vkGlobals.textureSet1;
++	const bool uniformsChanged = vkGlobals.sceneDirty || vkGlobals.objectDirty || vkGlobals.stateDirty;
++	if(!texturesChanged && !uniformsChanged)
++		return 1;
 +	// Each upload stays valid for the rest of this frame. Only allocate a
 +	// new slice when a draw changes the data or beginFrame resets the buffer.
 +	if(vkGlobals.sceneDirty){
@@ -4560,13 +4584,28 @@ index 0000000..14bfe97
 +	}
 +	VkDescriptorSet sets[3] = { frame.uniformSet, vkGlobals.textureSet, vkGlobals.textureSet1 };
 +	vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-+	                        vkGlobals.pipelineLayout, 0, 3, sets, 3, offsets);
++	                        vkGlobals.pipelineLayout, 0, texturesChanged ? 3 : 1, sets, 3, offsets);
++	bound.descriptorsValid = 1;
++	bound.textures[0] = vkGlobals.textureSet;
++	bound.textures[1] = vkGlobals.textureSet1;
 +	return 1;
 +}
 +
 +void
 +setViewport(Rect &r)
 +{
++	auto &bound = vkGlobals.bound;
++	VkCommandBuffer commandBuffer = vkGlobals.frames[vkGlobals.frameIndex].commandBuffer;
++	if(!bound.viewportValid || bound.stencilRef != vkGlobals.state.stencilRef){
++		vkCmdSetStencilReference(commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK,
++		                         vkGlobals.state.stencilRef);
++		bound.stencilRef = vkGlobals.state.stencilRef;
++	}
++	if(bound.viewportValid && r.x == bound.viewport.x && r.y == bound.viewport.y &&
++	   r.w == bound.viewport.w && r.h == bound.viewport.h)
++		return;
++	bound.viewportValid = 1;
++	bound.viewport = r;
 +	VkViewport viewport = {};
 +	viewport.x = (float)r.x;
 +	viewport.y = (float)r.y;
@@ -4579,11 +4618,8 @@ index 0000000..14bfe97
 +	scissor.offset.y = r.y;
 +	scissor.extent.width = r.w;
 +	scissor.extent.height = r.h;
-+	VkCommandBuffer commandBuffer = vkGlobals.frames[vkGlobals.frameIndex].commandBuffer;
 +	vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
 +	vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
-+	vkCmdSetStencilReference(commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK,
-+	                         vkGlobals.state.stencilRef);
 +}
 +
 +static int
@@ -4602,10 +4638,13 @@ index 0000000..14bfe97
 +		vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 +		                  vkGlobals.pipelines[pipeline].pipeline);
 +	vkGlobals.textureSet = getTextureDescriptor(vkGlobals.state.raster, false);
-+	vkGlobals.textureSet1 = getTextureDescriptor(vkGlobals.state.raster1, true);
++	vkGlobals.textureSet1 = shader == SHADER_PRESENT ? vkGlobals.textureSet :
++	                       getTextureDescriptor(vkGlobals.state.raster1, true);
 +	if(vkGlobals.textureSet == VK_NULL_HANDLE || vkGlobals.textureSet1 == VK_NULL_HANDLE)
 +		return 0;
 +	if(shader == SHADER_PRESENT){
++		// Present uses a different set zero and no dynamic uniforms.
++		vkGlobals.bound.descriptorsValid = 0;
 +		vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 +		                        vkGlobals.presentPipelineLayout, 0, 1,
 +		                        &vkGlobals.textureSet, 0, nil);

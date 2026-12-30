@@ -64,6 +64,12 @@ def source_file(name):
 
 
 SA_PATCH_FILES = {
+    "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKTexture.cpp",
+    "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKState.cpp",
+    "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKDevice.cpp",
+    "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVKBuffer.cpp",
+    "port/linux/renderer/RWMBR/SDK/rq/vulkan/RQVK.h",
+    "port/linux/platform/window_sdl2.cpp",
     "port/linux/renderer/RWMBR/SDK/rq/es2/RQES2Texture.cpp",
     "port/linux/renderer/glue/rwmbr_os.cpp",
     "port/linux/renderer/glue/renderer_glue.h",

@@ -234,8 +234,9 @@ public class LauncherActivity extends AppCompatActivity {
 
         Intent intent = new Intent(this, title.activity);
         intent.putExtra(GameActivity.EXTRA_TITLE, title.id);
-        intent.putExtra(GameActivity.EXTRA_RENDERER, Renderer.byId(
-                prefs.getString(KEY_RENDERER + title.id, Renderer.GLES.id)).id);
+        Renderer renderer = Renderer.byId(prefs.getString(KEY_RENDERER + title.id, Renderer.GLES.id));
+        intent.putExtra(GameActivity.EXTRA_RENDERER, renderer.isAvailable(this, title)
+                ? renderer.id : Renderer.GLES.id);
         intent.putExtra(GameActivity.EXTRA_VULKAN_DRIVER, DriverPackages.selectedId(prefs, title));
         intent.putExtra(GameActivity.EXTRA_RENDER_SCALE, prefs.getInt(KEY_SCALE + title.id, 100));
         intent.putExtra(GameActivity.EXTRA_FPS_COUNTER, prefs.getBoolean(KEY_FPS + title.id, false));

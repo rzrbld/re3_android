@@ -47,9 +47,9 @@ fetch_git "$engine" b9f0b23466ab4db76615cc2c761df9013a838184 "$sources/vc" src
 fetch_git https://github.com/nosro1/librw.git 81c9426cdde73717b04ae4dfc0f6c255f74a3a8a \
     "$sources/gta3/vendor/librw" CMakeLists.txt LICENSE args.h rw.h cmake src tools
 
-# Android uses SA's own RenderWare, GLES and bundled codec sources.
+# Android uses SA's own RenderWare and bundled codecs. Vulkan uses the pinned precompiled shader table.
 fetch_git https://github.com/Almamu/sa_modern.git 31319d32a8189b4870c819669834ed42b75c428a \
-    "$sources/sa" LICENSE src port/linux tools/libsource.py thirdparty
+    "$sources/sa" LICENSE src port/linux port/windows/renderer/vk_spirv_table.cpp tools/libsource.py thirdparty
 
 apply_patch() {
     local source=$1 patch=$2

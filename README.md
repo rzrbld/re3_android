@@ -15,7 +15,8 @@ Each game creates `userfiles` inside the folder selected in the launcher. The fi
 
 ## San Andreas
 
-- Use **re3:SA** to launch the [sa_modern](https://github.com/Almamu/sa_modern) port on OpenGL ES. Video intros, custom music and Vulkan are unavailable in this build. In-engine cutscenes work.
+- Use **re3:SA** to launch the [sa_modern](https://github.com/Almamu/sa_modern) port. Video intros and custom music are unavailable in this build. In-engine cutscenes work.
+- For Vulkan, open **re3:SA Settings → Renderer → Vulkan (Alpha)**. The selected driver must support Vulkan 1.3, dynamic rendering and push descriptors. On compatible Adreno devices, you can import a driver for SA in the same menu. Choose **System driver** or **GLES** if startup fails.
 - Choose **Display → Screen** in the game to change resolution and frame limit.
 - In **Display → Graphics → Smooth Gradients**, choose **Mobile** on the Retroid Pocket Duo. It uses 10-bit colour and dithering. **Full** uses higher precision on supported GPUs and can help if you see transparency artifacts. **Off** uses 8-bit colour and can show banding. New Android profiles default to Mobile. Existing profiles keep their previous setting, with On now called Full.
 - New Android SA profiles use **Display → HUD → HUD Aspect → Widescreen** and **HUD Scale → 80%**. The radar and player stats sit near the screen edges. Weapon icons keep their proportions and subtitle size stays independent. Existing profiles keep their settings. Choose those values to enable the new layout, or **4:3** and **100%** for the classic layout.
@@ -25,8 +26,8 @@ Each game creates `userfiles` inside the folder selected in the launcher. The fi
 ## Options
 
 - **Display and performance** lets you choose the screen for each game. GTA III and Vice City also offer render scale, frame limit and an FPS counter in the launcher. Gameplay graphics settings are in each game's menu.
-- **OpenGL ES** is the default renderer. **Vulkan (Alpha)** is available for GTA III and Vice City on compatible devices.
-- **Vulkan driver** on supported ARM64 Adreno devices accepts a local ZIP or an unpacked Android driver folder. Choose **Import driver**, then select the driver for that game. The system driver is available for recovery.
+- **OpenGL ES** is the default renderer. **Vulkan (Alpha)** is available for all three games on compatible devices.
+- **Vulkan driver** on supported ARM64 Adreno devices accepts a local ZIP or an unpacked Android driver folder. Choose **Import driver**, then select the driver for that game. Only import drivers you trust. The app runs them as native code. The system driver is available for recovery.
 - **Controllers** lets you choose a controller, remap buttons and axes, and tune each stick's dead zone separately.
 - **Live map on second screen** is available for all three games. It follows the player and shows active radar markers. Drag to pan, pinch to zoom, and tap to place or move a waypoint. **Clear waypoint** removes it from the map and in-game radar. This feature was inspired by [Menu Map by gennariarmando](https://github.com/gennariarmando/menu-map).
 
@@ -35,7 +36,7 @@ Each game creates `userfiles` inside the folder selected in the launcher. The fi
 | Device | Verified |
 | --- | --- |
 | Retroid Pocket Duo Lite, Android 15, Adreno 610 | GTA III and Vice City on OpenGL ES and Vulkan (Alpha). Live map, touch waypoints, and local driver import and recovery. |
-| Retroid Pocket Duo, Android 16 | GTA III and Vice City menus on OpenGL ES. SA gameplay and live map on the second screen. |
+| Retroid Pocket Duo, Android 16 | All three games on Vulkan with the system driver. SA gameplay on imported Turnip, GLES gameplay and second-screen map support. |
 
 ## Engine sources
 
