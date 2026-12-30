@@ -597,7 +597,7 @@ index 0791b9d..26f5153 100644
  #else
      cookie_io_functions_t functions = {TextRead, NULL, TextSeek, TextClose};
 diff --git a/src/Game/FrontEnd/Frontend.cpp b/src/Game/FrontEnd/Frontend.cpp
-index 66903c2..51429a9 100644
+index 66903c2d0951ca4012b01ede4571d5a4c1992f38..b45eeaef1c53331e0ccb00ea496e26f0ad123552 100644
 --- a/src/Game/FrontEnd/Frontend.cpp
 +++ b/src/Game/FrontEnd/Frontend.cpp
 @@ -133,8 +133,6 @@ CMenuManager::CMenuManager()
@@ -609,7 +609,31 @@ index 66903c2..51429a9 100644
      ListSelection = 0;
      m_MainMenu = true;
      MousePosX = WinMousePosX;
-@@ -3596,11 +3594,17 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
+@@ -1219,11 +1217,22 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
+                 break;
+             case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
+             {
+-                bool8 GetSmoothGradients();  // Frontend_PC.cpp's: Display Setup > Advanced's Smooth Gradients row
++                int32 GetSmoothGradients();
++#ifdef __ANDROID__
++                const int32 mode = GetSmoothGradients();
++                if (mode)
++                {
++                    AsciiToGxtChar(mode == 2 ? "Mobile" : "Full", PrintString);
++                    pExtraString = PrintString;
++                }
++                else
++                    pExtraString = TheText.Get("FEM_OFF");
++#else
+                 if (GetSmoothGradients())
+                     pExtraString = TheText.Get("FEM_ON");
+                 else
+                     pExtraString = TheText.Get("FEM_OFF");
++#endif
+                 break;
+             }
+             case MENUOPT_ONOFF_VSYNC:
+@@ -3596,11 +3605,17 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
          m_PrefsShowSubtitles = false;
          break;
      case SCR_CONTROLLER_CONFIG_PC:
@@ -763,7 +787,7 @@ index f11d72627f768860d76fa2e08811c5180781c913..c7bb27727f65aa61c4112552afc9184c
      "{\n" \
      "    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));\n" \
 diff --git a/port/linux/renderer/glue/rwmbr_gl.cpp b/port/linux/renderer/glue/rwmbr_gl.cpp
-index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec10178ad3 100644
+index 4300566c9840a8082d72e67f97c6fa51f8827d49..e2474a231c0d643aab0aa1ff6ba00fc3ac052673 100644
 --- a/port/linux/renderer/glue/rwmbr_gl.cpp
 +++ b/port/linux/renderer/glue/rwmbr_gl.cpp
 @@ -34,6 +34,7 @@ namespace {
@@ -774,7 +798,46 @@ index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec
  // GL's calling convention: stdcall on Windows (the clang-built Windows exe, #4688)
  PFNGLBLITFRAMEBUFFERPROC blitFramebuffer;
  bool checkedBlit;
-@@ -158,17 +159,47 @@ GLenum BackColourFormat() { return highPrecision ? GL_RGBA16_EXT : GL_RGBA8_OES;
+@@ -47,6 +48,10 @@ bool highPrecisionSupported;
+ const char *highPrecisionMissing = "not known yet";
+ unsigned highPrecisionSampleCounts = 1;
+ bool smooth, highPrecision;
++// Android Mobile uses 10 bits for RGB, 2 for destination alpha. Only opaque
++// camera textures follow this format. Alpha-bearing textures stay at full precision.
++bool packedScene, packedFailed;
++unsigned packedSampleCounts = 1;
+ 
+ #ifndef GL_READ_FRAMEBUFFER
+ #define GL_READ_FRAMEBUFFER 0x8CA8
+@@ -122,6 +127,11 @@ void FindSampleCounts()
+     // Smooth Gradients' back buffer's (#5614): the menu's counts stay the 8-bit one's, and a count the 16-bit one
+     // hasn't steps down to one it has (SizeBackBuffer)
+     highPrecisionSampleCounts = 1;
++#ifdef __ANDROID__
++    if (maxSamples > 1 && GLAD_GL_ES_VERSION_3_0)
++        packedSampleCounts = FormatSampleCounts(getInternalformativ, GL_RGB10_A2, maxSamples) &
++                             FormatSampleCounts(getInternalformativ, GL_DEPTH24_STENCIL8_OES, maxSamples);
++#endif
+     if (maxSamples > 1 && highPrecisionSupported)
+         highPrecisionSampleCounts = FormatSampleCounts(getInternalformativ, GL_RGBA16_EXT, maxSamples) &
+                                     FormatSampleCounts(getInternalformativ, GL_DEPTH24_STENCIL8_OES, maxSamples);
+@@ -152,23 +162,61 @@ void FindHighPrecision(const char *version)
+         highPrecisionMissing = "";
+ }
+ 
+-// the back buffer's colour format: RGBA16 with Smooth Gradients' 16-bit targets, else PC's 8 bits
+-GLenum BackColourFormat() { return highPrecision ? GL_RGBA16_EXT : GL_RGBA8_OES; }
++// Keep the scene texture and its optional MSAA resolve in the same format.
++GLenum BackColourFormat()
++{
++    return packedScene ? GL_RGB10_A2 : highPrecision ? GL_RGBA16_EXT : GL_RGBA8_OES;
++}
++
++GLenum BackColourType()
++{
++    return packedScene ? GL_UNSIGNED_INT_2_10_10_10_REV : highPrecision ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
++}
+ 
  // the storage of the back buffer's renderbuffers at its size, samples of them (1: not multisampled)
  void BackBufferStorage(int samples)
  {
@@ -809,7 +872,7 @@ index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec
 +        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 +        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 +        glTexImage2D(GL_TEXTURE_2D, 0, BackColourFormat(), backWidth, backHeight, 0, GL_RGBA,
-+                     highPrecision ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, NULL);
++                     BackColourType(), NULL);
 +        glBindTexture(GL_TEXTURE_2D, savedTexture);
 +        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, backTexture, 0);
 +        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
@@ -827,7 +890,17 @@ index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec
  }
  
  // a multisampled back buffer's resolve: a single-sampled colour of its size, false if it can't be made
-@@ -209,10 +240,6 @@ void SizeBackBuffer()
+@@ -190,7 +238,8 @@ bool MakeResolveFramebuffer()
+ int WantedSamples()
+ {
+     int samples = renderbufferStorageMultisample ? (int)PortRendererSamples() : 1;
+-    while (highPrecision && samples > 1 && !(highPrecisionSampleCounts & (unsigned)samples))
++    unsigned counts = packedScene ? packedSampleCounts : highPrecisionSampleCounts;
++    while ((packedScene || highPrecision) && samples > 1 && !(counts & (unsigned)samples))
+         samples >>= 1;
+     return samples;
+ }
+@@ -209,10 +258,6 @@ void SizeBackBuffer()
          samples = 1;
      }
      BackBufferStorage(samples);
@@ -838,7 +911,81 @@ index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec
      GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
      if (status != GL_FRAMEBUFFER_COMPLETE && samples > 1) {
          fprintf(stderr, "renderer: the back buffer with %d samples is incomplete (0x%x): no antialiasing\n", samples,
-@@ -560,12 +587,18 @@ void UpdateRampTable()
+@@ -220,6 +265,14 @@ void SizeBackBuffer()
+         BackBufferStorage(1);
+         status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+     }
++    if (status != GL_FRAMEBUFFER_COMPLETE && packedScene) {
++        fprintf(stderr, "renderer: RGB10_A2 framebuffer incomplete (0x%x), using standard targets\n", status);
++        packedFailed = true;
++        packedScene = false;
++        ES2TargetsSetPrecision(highPrecision, false);
++        BackBufferStorage(1);
++        status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++    }
+     if (status != GL_FRAMEBUFFER_COMPLETE && highPrecision) {
+         // Smooth Gradients' RGBA16 back buffer (#5614) the driver won't draw to after all: its dither alone from now on
+         fprintf(stderr, "renderer: the RGBA16 back buffer is incomplete (0x%x): smooth gradients without 16-bit "
+@@ -228,7 +281,7 @@ void SizeBackBuffer()
+         highPrecisionMissing = "the RGBA16 back buffer is incomplete";
+         PortRendererSetSmoothGradientsSupport(false, highPrecisionMissing);
+         highPrecision = false;
+-        ES2TargetsSetHighPrecision(false);
++        ES2TargetsSetPrecision(false, false);
+         BackBufferStorage(1);
+         status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+     }
+@@ -241,7 +294,7 @@ void SizeBackBuffer()
+     }
+     if (getenv("GTASA_PORT_TRACE"))
+         fprintf(stderr, "renderer: back buffer %dx%d, %d sample%s%s\n", backWidth, backHeight, backSamples,
+-                backSamples > 1 ? "s" : "", highPrecision ? ", RGBA16 (smooth gradients)" : "");
++                backSamples > 1 ? "s" : "", packedScene ? ", RGB10_A2" : highPrecision ? ", RGBA16 (smooth gradients)" : "");
+ }
+ 
+ // Smooth Gradients (#5614): the row's state as the swap takes it (at the first bind, then after each swap): the
+@@ -249,12 +302,16 @@ void SizeBackBuffer()
+ // buffer is made again then)
+ bool TakeSmoothGradients()
+ {
+-    bool wanted = PortRendererSmoothGradients() && blitFramebuffer;
++    const int mode = PortRendererSmoothGradients();
++    bool wanted = mode && blitFramebuffer;
++    bool wantedPacked = wanted && mode == 2 && GLAD_GL_ES_VERSION_3_0 && !packedFailed;
+     bool wantedHigh = wanted && highPrecisionSupported;
+-    bool changed = wantedHigh != highPrecision;
+-    if (wanted != smooth && getenv("GTASA_PORT_TRACE")) {
++    bool changed = wantedHigh != highPrecision || wantedPacked != packedScene;
++    if ((wanted != smooth || changed) && getenv("GTASA_PORT_TRACE")) {
+         if (!wanted)
+             fprintf(stderr, "renderer: smooth gradients off: 8-bit targets, no dither\n");
++        else if (wantedPacked)
++            fprintf(stderr, "renderer: mobile smooth gradients, RGB10_A2 scene and dither\n");
+         else if (wantedHigh)
+             fprintf(stderr, "renderer: smooth gradients on: 16-bit targets (RGBA16), the swap dithered\n");
+         else
+@@ -262,9 +319,10 @@ bool TakeSmoothGradients()
+                     highPrecisionMissing);
+     }
+     smooth = wanted;
++    packedScene = wantedPacked;
+     highPrecision = wantedHigh;
+     if (changed)
+-        ES2TargetsSetHighPrecision(highPrecision);
++        ES2TargetsSetPrecision(highPrecision, packedScene);
+     return changed;
+ }
+ 
+@@ -379,7 +437,7 @@ GLuint rampProgram, rampBuffer, rampTable, rampScene, rampFramebuffer;
+ GLuint fxaaProgram;  // the ramp's with the port's FXAA first (fxaa_glsl.h), made when FXAA is first on
+ GLint fxaaTexel;     // its uniform: a texel's size in the scene's coordinates
+ int rampSceneWidth, rampSceneHeight;
+-bool rampSceneHigh;               // the scene's copy is RGBA16 (Smooth Gradients' targets)
++GLenum rampSceneFormat;
+ unsigned rampTableVersion = ~0u;  // the ramp's version (PortRendererGetGammaRamp's) in the table
+ bool rampOn, fxaaOn, fxaaFailed;
+ // Smooth Gradients' pass (#5614, smooth_glsl.h): its programs, without and with FXAA (made when first wanted), and
+@@ -560,12 +618,18 @@ void UpdateRampTable()
          }
          unsigned version16 = 0;
          unsigned char texels[256 * 2 * 4];
@@ -858,7 +1005,7 @@ index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-@@ -611,29 +644,31 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum
+@@ -611,29 +675,31 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum
      glGetIntegerv(GL_CURRENT_PROGRAM, &savedProgram);
      glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &savedBuffer);
  
@@ -879,12 +1026,12 @@ index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec
 +    const GLuint scene = backTexture ? backTexture : rampScene;
 +    glBindTexture(GL_TEXTURE_2D, scene);
 +    if (!backTexture) {
-+        if (rampSceneWidth != backWidth || rampSceneHeight != backHeight || rampSceneHigh != highPrecision) {
++        if (rampSceneWidth != backWidth || rampSceneHeight != backHeight || rampSceneFormat != BackColourFormat()) {
 +            rampSceneWidth = backWidth;
 +            rampSceneHeight = backHeight;
-+            rampSceneHigh = highPrecision;
-+            if (highPrecision)  // Smooth Gradients' (#5614)
-+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16_EXT, backWidth, backHeight, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
++            rampSceneFormat = BackColourFormat();
++            if (highPrecision || packedScene)
++                glTexImage2D(GL_TEXTURE_2D, 0, rampSceneFormat, backWidth, backHeight, 0, GL_RGBA, BackColourType(), NULL);
 +            else
 +                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, backWidth, backHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
 +            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -907,7 +1054,7 @@ index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec
  
      // drawn into the window's rectangle, with nothing of the render queue's state in the way
      GLboolean blend = glIsEnabled(GL_BLEND), depth = glIsEnabled(GL_DEPTH_TEST), cull = glIsEnabled(GL_CULL_FACE),
-@@ -678,7 +713,7 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum
+@@ -678,7 +744,7 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum
      glActiveTexture(GL_TEXTURE1);
      glBindTexture(GL_TEXTURE_2D, smoothPass ? smoothTable : rampTable);
      glActiveTexture(GL_TEXTURE0);
@@ -946,10 +1093,22 @@ index 31a4d61862112041cf8224e895445e7d6f1f0e47..8edba90915c8afdd17141a7b8a774b74
      }
  
 diff --git a/src/Game/Core/UserSettings.cpp b/src/Game/Core/UserSettings.cpp
-index 29c400c1e005812ce3f8069efc7e40353e8fc331..33c7ca71f09342a488fe942bbd730bc1e57ecefb 100644
+index 29c400c1e005812ce3f8069efc7e40353e8fc331..f37ed4e47ccc8b63d023c062ab6f1b5aca3eab5e 100644
 --- a/src/Game/Core/UserSettings.cpp
 +++ b/src/Game/Core/UserSettings.cpp
-@@ -311,8 +311,8 @@ const UserSettingsKey UserSettingsKeys[] = {
+@@ -303,7 +303,11 @@ const UserSettingsKey UserSettingsKeys[] = {
+     {"Display", "VisualFXQuality", "0 low, 1 medium, 2 high, 3 very high"},
+     {"Display", "Antialiasing", "1 none, 2 to 4 (PC's levels), 8 or 16 samples, as far as the graphics card has them"},
+     {"Display", "FXAA", "1 for FXAA (with any Antialiasing), 0 for none"},
++#ifdef __ANDROID__
++    {"Display", "SmoothGradients", "0 off, 1 full precision, 2 mobile (10-bit colour). Both enabled modes dither the output."},
++#else
+     {"Display", "SmoothGradients", "1 smooths the colour bands in gradients, 0 is PC's 8-bit frame"},
++#endif
+     {"Display", "MenuStyle", "1 the PlayStation 2's menu (tabs, the default), 0 PC's menu"},
+     {"Display", "MipMapping", "0 or 1"},
+     {"Display", "Subtitles", "0 or 1"},
+@@ -311,8 +315,8 @@ const UserSettingsKey UserSettingsKeys[] = {
      {"Display", "RadarMode", "0 the map and blips, 1 the blips only, 2 off"},
      {"Display", "MapLegend", "0 or 1"},
      {"Display", "Widescreen", "PC's Widescreen row: kept, not used (the game is always widescreen)"},
@@ -960,8 +1119,15 @@ index 29c400c1e005812ce3f8069efc7e40353e8fc331..33c7ca71f09342a488fe942bbd730bc1
      {"Display", "SubtitleSize", "The subtitles' size in percent, 50 to 200 (100 the default)"},
      {"Display", "SubtitleColour", "0 white (the default), 1 yellow, 2 cyan, 3 green, 4 orange, 5 pink"},
      {"Display", "SubtitleBackground", "0 none (the default), 1 black, 2 grey, 3 dark blue"},
-@@ -1147,8 +1147,8 @@ const NamedKey NamedKeys[] = {
+@@ -1144,11 +1148,15 @@ const NamedKey NamedKeys[] = {
+     {"AllowTearing", "Display", "VerticalSync", true, NamedKey::BOOL, 0, 1, "1"},
+     {"FramePacing", "Display", "FramePacing", false, NamedKey::BOOL, 0, 1, "0"},
+     {"FXAA", "Display", "FXAA", false, NamedKey::BOOL, 0, 1, "0"},
++#ifdef __ANDROID__
++    {"SmoothGradients", "Display", "SmoothGradients", false, NamedKey::NUMBER, 0, 2, SA_INI_LITERAL(SA_DEFAULT_SMOOTH_GRADIENTS)},
++#else
      {"SmoothGradients", "Display", "SmoothGradients", false, NamedKey::BOOL, 0, 1, "1"},
++#endif
      {"DrawDistanceToFog", "Display", "DrawDistanceToFog", false, NamedKey::BOOL, 0, 1, "1"},  // #5729
      {"MenuStyle", "Display", "MenuStyle", false, NamedKey::BOOL, 0, 1, "1"},  // #5680
 -    {"HudAspect", "Display", "HudAspect", false, NamedKey::BOOL, 0, 1, "0"},  // Display's HUD page
@@ -972,10 +1138,10 @@ index 29c400c1e005812ce3f8069efc7e40353e8fc331..33c7ca71f09342a488fe942bbd730bc1
      {"SubtitleColour", "Display", "SubtitleColour", false, NamedKey::NUMBER, 0, 5, "0"},
      {"SubtitleBackground", "Display", "SubtitleBackground", false, NamedKey::NUMBER, 0, 3, "0"},
 diff --git a/src/Game/Core/UserSettings.h b/src/Game/Core/UserSettings.h
-index 04cd67cbafab77ccfce07e4dc59882c6f0700876..41ef76c24c2b096c228a0776dc0b46b72d39583f 100644
+index 04cd67cbafab77ccfce07e4dc59882c6f0700876..4bf5def35d3a36b8f5b132052d706564704e8ece 100644
 --- a/src/Game/Core/UserSettings.h
 +++ b/src/Game/Core/UserSettings.h
-@@ -15,6 +15,17 @@
+@@ -15,6 +15,19 @@
  #include <string>
  #include <vector>
  
@@ -983,9 +1149,11 @@ index 04cd67cbafab77ccfce07e4dc59882c6f0700876..41ef76c24c2b096c228a0776dc0b46b7
 +#ifdef __ANDROID__
 +#define SA_DEFAULT_HUD_ASPECT 1
 +#define SA_DEFAULT_HUD_SCALE 80
++#define SA_DEFAULT_SMOOTH_GRADIENTS 2
 +#else
 +#define SA_DEFAULT_HUD_ASPECT 0
 +#define SA_DEFAULT_HUD_SCALE 100
++#define SA_DEFAULT_SMOOTH_GRADIENTS 1
 +#endif
 +#define SA_INI_LITERAL_(value) #value
 +#define SA_INI_LITERAL(value) SA_INI_LITERAL_(value)
@@ -994,11 +1162,77 @@ index 04cd67cbafab77ccfce07e4dc59882c6f0700876..41ef76c24c2b096c228a0776dc0b46b7
  
  // An ini file's lines as they are: comments, blank lines, lines that aren't settings and keys this build doesn't know
 diff --git a/src/Game/FrontEnd/Frontend_PC.cpp b/src/Game/FrontEnd/Frontend_PC.cpp
-index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..2371e3edbd3f9043595a81bdb5cb0908a32cd682 100644
+index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..9481c8c692630f152b17bf0aa13af9e45f3b0eee 100644
 --- a/src/Game/FrontEnd/Frontend_PC.cpp
 +++ b/src/Game/FrontEnd/Frontend_PC.cpp
-@@ -807,9 +807,9 @@ static void SetSmoothGradients(bool8 on)
-     WriteRegistryString("SmoothGradients", on ? "1" : "0");
+@@ -417,7 +417,7 @@ RwInt32 SavedResolutionMode()
+ bool8 GetVibration();
+ static void SetVibration(bool8 on);
+ bool8 GetVerticalSync();
+-bool8 GetSmoothGradients();
++int32 GetSmoothGradients();
+ bool8 GetFramePacing();
+ 
+ void CMenuManager::LoadSettings()
+@@ -766,50 +766,40 @@ const char *GetMenuDisplayText()
+     return Text;
+ }
+ 
+-// Display Setup > Advanced's "Smooth Gradients" row (#5614, the user's choice, 2026-12-10): not PC's. On, the renderers
+-// keep the frame in 16 bits a channel until the swap (the back buffer, its resolve and the camera textures the post
+-// effects draw through, as unorm: they clamp as PC's 8-bit ones do) and dither the swap's 8-bit output by up to one
+-// level, which smooths the bands PC's colour filter (CPostEffects::ColourFilter's gain of 1.5 to 2.1 on an 8-bit frame)
+-// and the brightness ramp leave in gradients. On is the default (the user's choice, 2026-12-10); off is PC's 8-bit
+-// frame, unchanged. The renderers read it at every swap (the ports' rwmbr_os.cpp, the D3D9 driver's d3d9device.c), so a
+-// change shows at the next frame. Kept in sa.ini ([Display] SmoothGradients, #5664), 0 off, anything
+-// else or none on; a sa.ini without it gets "1" written, so the choice is there to find
+-static int8 ChosenSmoothGradients = -1;  // sa.ini's, read once
++// Keep legacy INI values 0 (off) and 1 (full precision). Android adds 2
++// for a 32-bit scene buffer with ten colour bits per channel and dither.
++static int8 ChosenSmoothGradients = -1;
+ 
+-bool8 GetSmoothGradients()
++static void SetSmoothGradients(int32 mode)
++{
++    ChosenSmoothGradients = mode;
++    WriteRegistryString("SmoothGradients", mode == 2 ? "2" : mode ? "1" : "0");
++}
++
++int32 GetSmoothGradients()
+ {
+     if (ChosenSmoothGradients < 0)
+     {
+         int32 value;
+-        ChosenSmoothGradients = 1;
+-        if (!ReadRegistryNumber("SmoothGradients", &value))
+-            WriteRegistryString("SmoothGradients", "1");
+-        else if (value == 0)
+-            ChosenSmoothGradients = 0;
++        if (ReadRegistryNumber("SmoothGradients", &value))
++            ChosenSmoothGradients = value;
++        else
++            SetSmoothGradients(SA_DEFAULT_SMOOTH_GRADIENTS);
+     }
+-    return ChosenSmoothGradients != 0;
++    return ChosenSmoothGradients;
+ }
+ 
+-// for the renderers, in C (RenderWare's D3D9 driver): Smooth Gradients' row, or $GTASA_PORT_SMOOTH_GRADIENTS's 0 or 1
+-// (a test's, as $GTASA_PORT_FXAA is), which the menu doesn't show
+ extern "C" int PortSmoothGradients(void)
+ {
+     const char *test = getenv("GTASA_PORT_SMOOTH_GRADIENTS");
+     if (test && *test)
+         return atoi(test) != 0;
+-    return GetSmoothGradients() != 0;
+-}
+-
+-// the row's toggle, and Display Setup's Restore Defaults (on)
+-static void SetSmoothGradients(bool8 on)
+-{
+-    ChosenSmoothGradients = on ? 1 : 0;
+-    WriteRegistryString("SmoothGradients", on ? "1" : "0");
++    return GetSmoothGradients();
  }
  
 -// Display's HUD page (the user's request, 2026-12-14): HUD Aspect, 4:3 (0, the default: the HUD in the 4:3 box in the
@@ -1009,7 +1243,7 @@ index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..2371e3edbd3f9043595a81bdb5cb0908
  // frame, so a change shows at once). Kept in sa.ini, [Display] HudAspect and HudScale; a sa.ini without them gets the
  // defaults written, so the choice is there to find. A scale off the steps (sa.ini's own) is kept, clamped to 50-150
  #define HUD_SCALE_LOWEST 50
-@@ -827,11 +827,12 @@ bool8 GetHudWidescreen()
+@@ -827,11 +817,12 @@ bool8 GetHudWidescreen()
      if (ChosenHudAspect < 0)
      {
          int32 value;
@@ -1026,7 +1260,7 @@ index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..2371e3edbd3f9043595a81bdb5cb0908
      }
      return ChosenHudAspect != 0;
  }
-@@ -847,11 +848,12 @@ int32 GetHudScalePercent()
+@@ -847,11 +838,12 @@ int32 GetHudScalePercent()
      if (ChosenHudScale < 0)
      {
          int32 value;
@@ -1043,7 +1277,16 @@ index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..2371e3edbd3f9043595a81bdb5cb0908
      }
      return ChosenHudScale;
  }
-@@ -1072,8 +1074,8 @@ void CMenuManager::SetDisplayPageDefaults(int8 Screen)
+@@ -1043,7 +1035,7 @@ void CMenuManager::SetDisplayPageDefaults(int8 Screen)
+         SetFxaaSetting(false);  // before the level: the renderers read it with it
+         RwD3D9ChangeMultiSamplingLevels(m_PrefsAntiAliasing);
+         CSettings__SetCurrentVideoMode(m_PrefsResolution);
+-        SetSmoothGradients(true);
++        SetSmoothGradients(SA_DEFAULT_SMOOTH_GRADIENTS);
+         break;
+     case SCR_DISPLAY_INTERFACE:
+         m_field3c = BRIGHTNESS_DEFAULT;
+@@ -1072,8 +1064,8 @@ void CMenuManager::SetDisplayPageDefaults(int8 Screen)
          m_PrefsShowLegend = false;
          for (int32 i = 0; i < NUM_MAP_LEGEND_GROUPS; i++)
              m_field45[i] = true;
@@ -1054,6 +1297,20 @@ index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..2371e3edbd3f9043595a81bdb5cb0908
          break;
      }
  }
+@@ -1134,7 +1126,12 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
+         SetVerticalSync(!GetVerticalSync());  // kept in sa.ini ([Display] VerticalSync)
+         break;
+     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
+-        SetSmoothGradients(!GetSmoothGradients());  // kept in sa.ini (#5614)
++#ifdef __ANDROID__
++        // Right cycles Off -> Mobile -> Full -> Off.
++        SetSmoothGradients((GetSmoothGradients() + (LeftRight < 0 ? 1 : 2)) % 3);
++#else
++        SetSmoothGradients(!GetSmoothGradients());
++#endif
+         break;
+     case MENUOPT_ONOFF_DISCORD:
+         SetDiscordPresence(!GetDiscordPresence());  // Discord Rich Presence (#5599), kept in sa.ini
 diff --git a/src/Game/FrontEnd/Radar.h b/src/Game/FrontEnd/Radar.h
 index 6d17ec209745028e87d5493a473cc96ed1533927..aa6c748eff66acbd92cecc82bb6f7e9740283610 100644
 --- a/src/Game/FrontEnd/Radar.h
@@ -1218,3 +1475,119 @@ index 97a0cb7e28292667bda1eec3d835e8a9f22a963d..54e2f526564701233174a1baf957cf41
      }
  }
  
+diff --git a/port/linux/renderer/RWMBR/SDK/driver/mbr/bawines2.cpp b/port/linux/renderer/RWMBR/SDK/driver/mbr/bawines2.cpp
+index 7e89dc6373da505143f90ea8670a327ba707388e..1c3a43e7bef6dcf6131baa6993b1d3ab7e8ce404 100644
+--- a/port/linux/renderer/RWMBR/SDK/driver/mbr/bawines2.cpp
++++ b/port/linux/renderer/RWMBR/SDK/driver/mbr/bawines2.cpp
+@@ -189,7 +189,7 @@ RwBool _rwOpenGLRasterShowRaster(void *raster, void *dev, RwInt32 in)
+         // PORT_RASTERFLIPMAILBOX, platform.h); Android's ignored the flags
+         PortRendererSetSwapFlags(in);
+         // Display Setup > Advanced's Smooth Gradients (#5614): the backend takes it at this swap
+-        PortRendererSetSmoothGradients(PortSmoothGradients() != 0);
++        PortRendererSetSmoothGradients(PortSmoothGradients());
+         renderQueue->QueueCommand(rqSwapBuffers);
+         renderQueue->ApplyQueued();
+     }
+diff --git a/port/linux/renderer/glue/renderer_glue.h b/port/linux/renderer/glue/renderer_glue.h
+index 0813671e20214096f4c86572fca2c2e2291425cc..0f867e8911bdf5980f6352a58ecd87d4b50dfc3a 100644
+--- a/port/linux/renderer/glue/renderer_glue.h
++++ b/port/linux/renderer/glue/renderer_glue.h
+@@ -82,15 +82,16 @@ bool PortRendererFxaa();
+ // taken by the backend at its next swap (16-bit targets where the device has them, and the swap's dither); and the
+ // gamma ramp's table at its 16 bits for that swap (a 256x2 RGBA8 texture's 2048 bytes: each entry's high byte in the
+ // first row, its low byte in the second), with the ramp's version
+-void PortRendererSetSmoothGradients(bool on);
+-bool PortRendererSmoothGradients();
++// 0 off, 1 full, 2 Android mobile. Pass the entire mode atomically to the GL thread.
++void PortRendererSetSmoothGradients(int mode);
++int PortRendererSmoothGradients();
+ unsigned PortRendererGetGammaRamp16(unsigned char *texels);
+ // what the backend can do of it, set as its device opens: 16-bit targets, or not and why (the dither alone then), for
+ // the trace and the diagnostics; and RQES2Texture.cpp's: the render targets' textures made again at 16 bits a channel
+ // (RGBA16, "565" ones with an alpha of 1) or at PC's 8, on the GL thread at the swap (rwmbr_gl.cpp)
+ void PortRendererSetSmoothGradientsSupport(bool highPrecision, const char *missing);
+ const char *PortRendererSmoothGradientsSupport();
+-void ES2TargetsSetHighPrecision(bool on);
++void ES2TargetsSetPrecision(bool high, bool packedOpaque);
+ 
+ // render_null.cpp's D3D9 device: PC's gamma ramp (CGamma::setGamma's), 256 16-bit entries a channel as D3DGAMMARAMP
+ // has them, applied from the next swap on as the back buffer goes to the window (docs/linux-port.md#gamma)
+diff --git a/port/linux/renderer/glue/rwmbr_os.cpp b/port/linux/renderer/glue/rwmbr_os.cpp
+index fd6000fa001546fb5565f253c5913819446d1f17..1c441bfd20269b695fa08fb069576f04342f5429 100644
+--- a/port/linux/renderer/glue/rwmbr_os.cpp
++++ b/port/linux/renderer/glue/rwmbr_os.cpp
+@@ -670,16 +670,16 @@ unsigned PortRendererGetGammaRamp16(unsigned char *texels)
+ // (bawines2.cpp's _rwOpenGLRasterShowRaster) and taken by the backend at its next swap, as a new video mode is
+ 
+ namespace {
+-bool smoothGradients;
++int smoothGradients;
+ }  // namespace
+ 
+-void PortRendererSetSmoothGradients(bool on)
++void PortRendererSetSmoothGradients(int mode)
+ {
+-    if (__atomic_exchange_n(&smoothGradients, on, __ATOMIC_SEQ_CST) != on && getenv("GTASA_PORT_TRACE"))
+-        fprintf(stderr, "renderer: smooth gradients %s\n", on ? "on" : "off");
++    if (__atomic_exchange_n(&smoothGradients, mode, __ATOMIC_SEQ_CST) != mode && getenv("GTASA_PORT_TRACE"))
++        fprintf(stderr, "renderer: smooth gradients mode %d\n", mode);
+ }
+ 
+-bool PortRendererSmoothGradients() { return __atomic_load_n(&smoothGradients, __ATOMIC_SEQ_CST); }
++int PortRendererSmoothGradients() { return __atomic_load_n(&smoothGradients, __ATOMIC_SEQ_CST); }
+ 
+ namespace {
+ char smoothGradientsSupport[160];
+diff --git a/port/linux/renderer/RWMBR/SDK/rq/es2/RQES2Texture.cpp b/port/linux/renderer/RWMBR/SDK/rq/es2/RQES2Texture.cpp
+index 8a0a7eb9d38ce514a3cb3a180e7bc371658aac0f..64e1b961a07c17024af9701525bb7bb7741a7e70 100644
+--- a/port/linux/renderer/RWMBR/SDK/rq/es2/RQES2Texture.cpp
++++ b/port/linux/renderer/RWMBR/SDK/rq/es2/RQES2Texture.cpp
+@@ -711,13 +711,20 @@ void RQRenderTarget::RQ_BACKEND_MEMBER(Delete)(RQRenderTarget *toDelete)
+ #ifndef GL_TEXTURE_SWIZZLE_A
+ #define GL_TEXTURE_SWIZZLE_A 0x8E45
+ #endif
+-static bool targetsHighPrecision;
++static bool targetsHighPrecision, targetsPackedOpaque;
+ static OSArray<ES2RenderTarget *> liveTargets;
+ 
+-// the target's texture's storage (bound) at its size, 16 or 8 bits a channel
++// The post-effect camera is opaque (TCT_RGB_565). On Mobile, match the
++// scene format to avoid a full-frame conversion when copying it each frame.
++// Keep the original precision for targets that sample alpha.
+ static void TargetTextureStorage(ES2RenderTarget *target, unsigned int width, unsigned int height)
+ {
+-    if (targetsHighPrecision)
++    if (targetsPackedOpaque && target->GetColorType() == TCT_RGB_565)
++    {
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB10_A2, width, height, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, NULL);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++    }
++    else if (targetsHighPrecision)
+     {
+         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16_EXT, width, height, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, target->GetColorType() == TCT_RGB_565 ? GL_ONE : GL_ALPHA);
+@@ -728,11 +735,12 @@ static void TargetTextureStorage(ES2RenderTarget *target, unsigned int width, un
+         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+ }
+ 
+-void ES2TargetsSetHighPrecision(bool on)
++void ES2TargetsSetPrecision(bool high, bool packedOpaque)
+ {
+-    if (on == targetsHighPrecision)
++    if (high == targetsHighPrecision && packedOpaque == targetsPackedOpaque)
+         return;
+-    targetsHighPrecision = on;
++    targetsHighPrecision = high;
++    targetsPackedOpaque = packedOpaque;
+     GLuint currentBuffer;
+     glGetIntegerv(GL_FRAMEBUFFER_BINDING, (GLint *)&currentBuffer);
+     for (unsigned int i = 0; i < liveTargets.n(); i++)
+@@ -740,7 +748,7 @@ void ES2TargetsSetHighPrecision(bool on)
+         ES2RenderTarget *target = liveTargets[i];
+         ES2Texture *texture = (ES2Texture *)target->GetTexture();
+         ES2Texture::BindTexture(texture->texID, 5, true);
+-        if (!on)
++        if (!high && !packedOpaque)
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+         TargetTextureStorage(target, texture->GetWidth(), texture->GetHeight());
+         // cleared, as a new target is

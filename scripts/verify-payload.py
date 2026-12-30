@@ -64,6 +64,10 @@ def source_file(name):
 
 
 SA_PATCH_FILES = {
+    "port/linux/renderer/RWMBR/SDK/rq/es2/RQES2Texture.cpp",
+    "port/linux/renderer/glue/rwmbr_os.cpp",
+    "port/linux/renderer/glue/renderer_glue.h",
+    "port/linux/renderer/RWMBR/SDK/driver/mbr/bawines2.cpp",
     "src/Game/Core/UserSettings.cpp",
     "src/Game/Core/UserSettings.h",
     "src/Game/FrontEnd/Frontend_PC.cpp",
