@@ -1828,7 +1828,7 @@ index 91aa4d37c664dae40bc3845f082f8e0df0b2d1cc..22a9239deb86c5d2dea1e083aec28a17
  {
  #ifdef LIBRW_SDL2
 diff --git a/src/skel/sdl2/sdl2.cpp b/src/skel/sdl2/sdl2.cpp
-index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f623bdaa9d 100644
+index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..0e1a5510e141c3026c0dd8e706feea58aaf92303 100644
 --- a/src/skel/sdl2/sdl2.cpp
 +++ b/src/skel/sdl2/sdl2.cpp
 @@ -1,4 +1,4 @@
@@ -1993,11 +1993,11 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  }
  
  /*
-@@ -116,9 +252,142 @@ psCameraBeginUpdate(RwCamera *camera)
+@@ -116,9 +252,159 @@ psCameraBeginUpdate(RwCamera *camera)
  /*
   *****************************************************************************
   */
-+#ifdef __ANDROID__
++#if defined(__ANDROID__) && defined(RE3_ANDROID_PROFILE)
 +#include <time.h>
 +#include <dirent.h>
 +#include <vector>
@@ -2125,6 +2125,23 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
 +	}
 +	gPerfFrames = 0; gPerfFrameMsSum = 0; gPerfFrameMsMax = 0;
 +}
++#elif defined(__ANDROID__)
++// Keep the overlay independent of the development profiler and its file I/O.
++static void
++psPerfTick()
++{
++	if(!gbAndroidShowFPS)
++		return;
++	static Uint32 start = SDL_GetTicks();
++	static unsigned frames;
++	++frames;
++	Uint32 now = SDL_GetTicks();
++	if(now - start >= 1000){
++		gAndroidFps = 1000.0f * frames / (now - start);
++		frames = 0;
++		start = now;
++	}
++}
 +#endif
 +
  void
@@ -2136,7 +2153,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  #ifdef LEGACY_MENU_OPTIONS
  	if (FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
  #else
-@@ -547,12 +816,28 @@ psSelectDevice()
+@@ -547,12 +833,28 @@ psSelectDevice()
  			SDL_DisplayMode mode;
  			// TODO how to get displayIndex for the current display?
  			SDL_GetCurrentDisplayMode(0, &mode);
@@ -2165,7 +2182,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  		// Find the videomode that best fits what we got from the settings file
  		RwInt32 bestFsMode = -1;
  		RwInt32 bestWidth = -1;
-@@ -656,11 +941,17 @@ bool IsThisJoystickBlacklisted(int i)
+@@ -656,11 +958,17 @@ bool IsThisJoystickBlacklisted(int i)
  #ifndef DETECT_JOYSTICK_MENU
  	return false;
  #else
@@ -2185,7 +2202,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  	if (gSelectedJoystickName[0] != '\0'
  			&& strncmp(joyname, gSelectedJoystickName, strlen(gSelectedJoystickName)) == 0) {
  		return false;
-@@ -675,6 +966,10 @@ void _InputInitialiseJoys()
+@@ -675,6 +983,10 @@ void _InputInitialiseJoys()
  	PSGLOBAL(joy1id) = -1;
  	PSGLOBAL(joy2id) = -1;
  
@@ -2196,7 +2213,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  	// Load our gamepad mappings
  	const char* EnvControlConfig = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
  
-@@ -691,6 +986,14 @@ void _InputInitialiseJoys()
+@@ -691,6 +1003,14 @@ void _InputInitialiseJoys()
  		}
  	}
  
@@ -2211,7 +2228,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  	// TODO SDL2 the part below seems unnecessary SDL2 (at least on Linux), remove in the future
  	/*for (int i = 0; i <= SDL_NumJoysticks(); i++) {
  		if (!IsThisJoystickBlacklisted(i)) {
-@@ -1062,13 +1365,23 @@ void resizeCB(int width, int height) {
+@@ -1062,13 +1382,23 @@ void resizeCB(int width, int height) {
  		RwRect r;
  
  		// TODO fix artifacts of resizing with mouse
@@ -2235,7 +2252,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  
  		RsEventHandler(rsCAMERASIZE, &r);
  	}
-@@ -1273,6 +1586,13 @@ void inputEventHandler() {
+@@ -1273,6 +1603,13 @@ void inputEventHandler() {
  				// TODO should it be minimized/maximized/restored instead of shown/hidden?
  				case SDL_WINDOWEVENT_SHOWN: windowIconifyCB(false); break;
  				case SDL_WINDOWEVENT_HIDDEN: windowIconifyCB(true); break;
@@ -2249,7 +2266,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  			}
  			break;
  
-@@ -1285,12 +1605,70 @@ void inputEventHandler() {
+@@ -1285,12 +1622,70 @@ void inputEventHandler() {
  /*
   *****************************************************************************
   */
@@ -2320,7 +2337,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  #ifdef USE_CUSTOM_ALLOCATOR
  	InitMemoryMgr();
  #endif
-@@ -1316,6 +1694,13 @@ main(int argc, char *argv[])
+@@ -1316,6 +1711,13 @@ main(int argc, char *argv[])
  		return FALSE;
  	}
  
@@ -2334,7 +2351,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  	for(i=1; i<argc; i++)
  	{
  		RsEventHandler(rsPREINITCOMMANDLINE, argv[i]);
-@@ -1338,6 +1723,9 @@ main(int argc, char *argv[])
+@@ -1338,6 +1740,9 @@ main(int argc, char *argv[])
  	 */
  	if( rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams) )
  	{
@@ -2344,7 +2361,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  		RsEventHandler(rsTERMINATE, nil);
  
  		return 0;
-@@ -1366,8 +1754,13 @@ main(int argc, char *argv[])
+@@ -1366,8 +1771,13 @@ main(int argc, char *argv[])
  
  		r.x = 0;
  		r.y = 0;
@@ -2358,7 +2375,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  
  		RsEventHandler(rsCAMERASIZE, &r);
  	}
-@@ -1429,7 +1822,9 @@ main(int argc, char *argv[])
+@@ -1429,7 +1839,9 @@ main(int argc, char *argv[])
  		pos.x = RsGlobal.maximumWidth * 0.5f;
  		pos.y = RsGlobal.maximumHeight * 0.5f;
  
@@ -2368,7 +2385,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  
  		/*
  		* Enter the message processing loop...
-@@ -1600,7 +1995,19 @@ main(int argc, char *argv[])
+@@ -1600,7 +2012,19 @@ main(int argc, char *argv[])
  					case GS_FRONTEND:
  					{
  						if(!WindowIconified)
@@ -2389,7 +2406,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  
  #ifdef PS2_MENU
  						if ( !FrontEndMenuManager.m_bMenuActive || TheMemoryCard.m_bWantToLoad )
-@@ -1668,6 +2075,13 @@ main(int argc, char *argv[])
+@@ -1668,6 +2092,13 @@ main(int argc, char *argv[])
  						{
  							if (!FrontEndMenuManager.m_PrefsFrameLimiter || (1000.0f / (float)RsGlobal.maxFPS) < ms)
  								RsEventHandler(rsIDLE, (void *)TRUE);
@@ -2403,7 +2420,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  						}
  						break;
  					}
-@@ -1907,10 +2321,20 @@ void CapturePad(RwInt32 padID)
+@@ -1907,10 +2338,20 @@ void CapturePad(RwInt32 padID)
  void joysChangeCB(int jid, int event)
  {
  	if (event == SDL_JOYDEVICEADDED && !IsThisJoystickBlacklisted(jid)) {
@@ -2426,7 +2443,7 @@ index 920dbf9ad80ae9d0913110c1ec6ad0ea6c6fb20c..ca983355e19c5aedbab71806930e25f6
  #ifdef DETECT_JOYSTICK_MENU
  			strncpy(gSelectedJoystickName, SDL_JoystickNameForIndex(jid), sizeof(gSelectedJoystickName));
  #endif
-@@ -1923,22 +2347,24 @@ void joysChangeCB(int jid, int event)
+@@ -1923,22 +2364,24 @@ void joysChangeCB(int jid, int event)
  			// Do not close the controller handle, it is done in the device remove handler (below)
  #endif
  		} else if (PSGLOBAL(joy2id) == -1) {

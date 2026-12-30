@@ -64,6 +64,16 @@ def source_file(name):
 
 
 SA_PATCH_FILES = {
+    "src/Game/Core/UserSettings.cpp",
+    "src/Game/Core/UserSettings.h",
+    "src/Game/FrontEnd/Frontend_PC.cpp",
+    "src/Game/FrontEnd/Radar.h",
+    "src/Game/FrontEnd/hud.cpp",
+
+    "port/linux/renderer/glue/smooth_glsl.h",
+    "port/linux/renderer/glue/rwmbr_gl.cpp",
+    "port/linux/renderer/RWMBR/SDK/plugin/skin2/mbr/skinmbr.cpp",
+
     "port/linux/CMakeLists.txt", "port/linux/android.cmake",
     "port/linux/platform/android.cpp", "port/linux/platform/android_map.cpp",
     "port/linux/platform/osw_linux.cpp", "port/linux/platform/pads_sdl2.cpp",

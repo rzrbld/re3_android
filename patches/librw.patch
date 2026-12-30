@@ -238,7 +238,7 @@ index c1e1356711274007c1174278a0879b24bd20d90a..a753f3f773baba8bd7369d91ba56b6b8
  }
  
 diff --git a/src/gl/gl3device.cpp b/src/gl/gl3device.cpp
-index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce51decfc3 100644
+index 569dfaddd14ea15d9bef3f3403b561fa19252612..12e8d5ebc181e4266d265da9c83532bbfa6dc868 100644
 --- a/src/gl/gl3device.cpp
 +++ b/src/gl/gl3device.cpp
 @@ -15,6 +15,9 @@
@@ -270,7 +270,30 @@ index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce
  #endif
  static GLuint whitetex;
  static UniformState uniformState;
-@@ -1100,6 +1115,9 @@ setMaterial(const RGBA &color, const SurfaceProperties &surfaceprops, float extr
+@@ -1052,14 +1067,15 @@ setLights(WorldLights *lightData)
+ 		}
+ 	}
+ 
+-	uniformObject.lightParams[n].type = 0.0f;
+-
+-	setUniform(u_ambLight, &uniformObject.ambLight);
+-	setUniform(u_lightParams, uniformObject.lightParams);
+-	setUniform(u_lightPosition, uniformObject.lightPosition);
+-	setUniform(u_lightDirection, uniformObject.lightDirection);
+-	setUniform(u_lightColor, uniformObject.lightColor);
+ out:
++	// The shader stops at the first zero type. A full array has no sentinel.
++	if(n < MAX_LIGHTS)
++		uniformObject.lightParams[n].type = 0.0f;
++	setUniform(u_ambLight, &uniformObject.ambLight);
++	setUniformArray(u_lightParams, uniformObject.lightParams, n < MAX_LIGHTS ? n+1 : n);
++	setUniformArray(u_lightPosition, uniformObject.lightPosition, n);
++	setUniformArray(u_lightDirection, uniformObject.lightDirection, n);
++	setUniformArray(u_lightColor, uniformObject.lightColor, n);
+ 	objectDirty = 1;
+ 	return bits;
+ }
+@@ -1100,6 +1116,9 @@ setMaterial(const RGBA &color, const SurfaceProperties &surfaceprops, float extr
  void
  flushCache(void)
  {
@@ -280,7 +303,7 @@ index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce
  	flushGlRenderState();
  
  #ifndef RW_GL_USE_UBOS
-@@ -1155,14 +1173,12 @@ flushCache(void)
+@@ -1155,14 +1174,12 @@ flushCache(void)
  #else
  	if(objectDirty){
  		glBindBuffer(GL_UNIFORM_BUFFER, ubo_object);
@@ -297,7 +320,7 @@ index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce
  		sceneDirty = 0;
  	}
  	if(stateDirty){
-@@ -1408,10 +1424,64 @@ showRaster(Raster *raster, uint32 flags)
+@@ -1408,10 +1425,64 @@ showRaster(Raster *raster, uint32 flags)
  //		raster->width, raster->height);
  
  #ifdef LIBRW_SDL2
@@ -366,7 +389,7 @@ index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce
  	SDL_GL_SwapWindow(glGlobals.window);
  #else
  	if(flags & Raster::FLIPWAITVSYNCH)
-@@ -1425,27 +1495,31 @@ showRaster(Raster *raster, uint32 flags)
+@@ -1425,27 +1496,31 @@ showRaster(Raster *raster, uint32 flags)
  static bool32
  rasterRenderFast(Raster *raster, int32 x, int32 y)
  {
@@ -416,7 +439,7 @@ index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce
  }
  
  #ifdef LIBRW_SDL2
-@@ -1541,11 +1615,27 @@ static struct {
+@@ -1541,11 +1616,27 @@ static struct {
  	{ 0, 0, 0 },
  };
  
@@ -446,7 +469,7 @@ index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce
  	DisplayMode *mode;
  
  	mode = &glGlobals.modes[glGlobals.currentMode];
-@@ -1558,28 +1648,38 @@ startSDL2(void)
+@@ -1558,28 +1649,38 @@ startSDL2(void)
  		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, profiles[i].major);
  		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, profiles[i].minor);
  
@@ -497,7 +520,7 @@ index 569dfaddd14ea15d9bef3f3403b561fa19252612..4cfaea2178326163d7262de2781b93ce
  		RWERROR((ERR_GENERAL, "gladLoadGLLoader failed"));
  		SDL_GL_DeleteContext(ctx);
  		SDL_DestroyWindow(win);
-@@ -1805,6 +1905,14 @@ initOpenGL(void)
+@@ -1805,6 +1906,14 @@ initOpenGL(void)
  			shaderDecl = shaderDecl320;
  		else
  			shaderDecl = shaderDecl120;
@@ -582,19 +605,108 @@ index 3b4aae4b3a8e2d790ad1af099077d3b355d40c02..b673f78872bc6a423c3e468e1930a882
  
  	flushCache();
 diff --git a/src/gl/gl3shader.cpp b/src/gl/gl3shader.cpp
-index 73c344e204d61b1a204b1fedf1f4c765f28f34a8..2cb2a80f03602699b41734421133f83d686945a6 100644
+index 73c344e204d61b1a204b1fedf1f4c765f28f34a8..c3d7c492a38a1d518142afe6e00af22b9fbdd328 100644
 --- a/src/gl/gl3shader.cpp
 +++ b/src/gl/gl3shader.cpp
-@@ -109,6 +109,8 @@ findBlock(const char *name)
+@@ -60,6 +60,7 @@ registerUniform(const char *name, UniformType type, int32 num)
+ 	u->name = shader_strdup(name);
+ 	u->type = type;
+ 	u->serialNum = 0;
++	u->count = num;
+ 	if(type == UNIFORM_NA){
+ 		u->num = 0;
+ 		u->data = nil;
+@@ -106,47 +107,61 @@ findBlock(const char *name)
+ 	return -1;
+ }
+ 
++// A program change revisits its active uniforms. Between draws only changed
++// inputs can require uploads. Serial numbers still track each program's copy.
++static_assert(MAX_UNIFORMS <= 64, "uniform mask too small");
++static uint64 changedUniforms;
++
  void
  setUniform(int32 id, void *data)
  {
++	if(id >= 0)
++		setUniformArray(id, data, uniformRegistry.uniforms[id].num);
++}
++
++void
++setUniformArray(int32 id, void *data, int32 count)
++{
 +	if(id < 0)
-+		return;		// uniform block member, uploaded with the block
++		return; // uniform block member
  	Uniform *u = &uniformRegistry.uniforms[id];
- 	assert(u->type != UNIFORM_NA);
- 	if(memcmp(u->data, data, uniformTypesize[u->type]*u->num * sizeof(float)) != 0){
-@@ -197,6 +199,9 @@ compileshader(GLenum type, const char **src, GLuint *shader)
+-	assert(u->type != UNIFORM_NA);
+-	if(memcmp(u->data, data, uniformTypesize[u->type]*u->num * sizeof(float)) != 0){
+-		memcpy(u->data, data, uniformTypesize[u->type]*u->num * sizeof(float));
+-		//u->dirty = true;
++	assert(u->type != UNIFORM_NA && count >= 0 && count <= u->num);
++	if(count <= 0 || count > u->num)
++		return;
++	size_t bytes = uniformTypesize[u->type] * count * sizeof(float);
++	if(count != u->count || memcmp(u->data, data, bytes) != 0){
++		memcpy(u->data, data, bytes);
++		u->count = count;
+ 		u->serialNum++;
++		changedUniforms |= uint64(1) << id;
+ 	}
+ }
+ 
+ void
+ flushUniforms(void)
+ {
+-	for(int i = 0; i < uniformRegistry.numUniforms; i++){
+-		// this is bad!
+-		if(i >= currentShader->numUniforms){
+-			printf("trying to set uniform %d %s that doesn't exist!\n", i, uniformRegistry.uniforms[i].name);
++	uint64 pending = changedUniforms & currentShader->activeUniforms;
++	changedUniforms = 0;
++	while(pending){
++		int i = __builtin_ctzll(pending);
++		pending &= pending - 1;
++		Uniform *u = &uniformRegistry.uniforms[i];
++		if(currentShader->serialNums[i] == u->serialNum)
+ 			continue;
+-		}
+-
+ 		int32 loc = currentShader->uniformLocations[i];
+-		if(loc == -1)
+-			continue;
+-
+-		Uniform *u = &uniformRegistry.uniforms[i];
+-		if(currentShader->serialNums[i] != u->serialNum)
+-			switch(u->type){
+-			case UNIFORM_NA:
+-				break;
+-			case UNIFORM_VEC4:
+-				glUniform4fv(loc, u->num, (GLfloat*)u->data);
+-				break;
+-			case UNIFORM_IVEC4:
+-				glUniform4iv(loc, u->num, (GLint*)u->data);
+-				break;
+-			case UNIFORM_MAT4:
+-				glUniformMatrix4fv(loc, u->num, GL_FALSE, (GLfloat*)u->data);
+-				break;
+-			}
++		switch(u->type){
++		case UNIFORM_NA:
++			break;
++		case UNIFORM_VEC4:
++			glUniform4fv(loc, u->count, (GLfloat*)u->data);
++			break;
++		case UNIFORM_IVEC4:
++			glUniform4iv(loc, u->count, (GLint*)u->data);
++			break;
++		case UNIFORM_MAT4:
++			glUniformMatrix4fv(loc, u->count, GL_FALSE, (GLfloat*)u->data);
++			break;
++		}
+ 		currentShader->serialNums[i] = u->serialNum;
+ 	}
+ }
+@@ -197,6 +212,9 @@ compileshader(GLenum type, const char **src, GLuint *shader)
  		log = (char*)rwMalloc(len, MEMDUR_FUNCTION);
  		glGetShaderInfoLog(shdr, len, nil, log);
  		fprintf(stderr, "%s\n", log);
@@ -604,7 +716,7 @@ index 73c344e204d61b1a204b1fedf1f4c765f28f34a8..2cb2a80f03602699b41734421133f83d
  		rwFree(log);
  		return 1;
  	}
-@@ -234,6 +239,9 @@ linkprogram(GLint vs, GLint fs, GLuint *program)
+@@ -234,6 +252,9 @@ linkprogram(GLint vs, GLint fs, GLuint *program)
  		log = (char*)rwMalloc(len, MEMDUR_FUNCTION);
  		glGetProgramInfoLog(prog, len, nil, log);
  		fprintf(stderr, "%s\n", log);
@@ -614,11 +726,55 @@ index 73c344e204d61b1a204b1fedf1f4c765f28f34a8..2cb2a80f03602699b41734421133f83d
  		rwFree(log);
  		return 1;
  	}
+@@ -305,13 +326,15 @@ Shader::create(const char **vsrc, const char **fsrc)
+ 
+ 	// query uniform locations
+ 	sh->program = program;
+-	sh->numUniforms = uniformRegistry.numUniforms;
++	sh->activeUniforms = 0;
+ 	sh->uniformLocations = rwNewT(GLint, uniformRegistry.numUniforms, MEMDUR_EVENT | ID_DRIVER);
+ 	sh->serialNums = rwNewT(uint32, uniformRegistry.numUniforms, MEMDUR_EVENT | ID_DRIVER);
+ 	for(i = 0; i < uniformRegistry.numUniforms; i++){
+ 		sh->uniformLocations[i] = glGetUniformLocation(program,
+ 			uniformRegistry.uniforms[i].name);
+-		sh->serialNums[i] = ~0;	// let's hope this means dirty
++		if(sh->uniformLocations[i] >= 0 && uniformRegistry.uniforms[i].type != UNIFORM_NA)
++			sh->activeUniforms |= uint64(1) << i;
++		sh->serialNums[i] = ~uniformRegistry.uniforms[i].serialNum;
+ 	}
+ 
+ 	// set samplers
+@@ -337,12 +360,15 @@ Shader::use(void)
+ 	if(currentShader != this){
+ 		glUseProgram(this->program);
+ 		currentShader = this;
++		changedUniforms = activeUniforms;
+ 	}
+ }
+ 
+ void
+ Shader::destroy(void)
+ {
++	if(currentShader == this)
++		currentShader = nil;
+ 	glDeleteProgram(this->program);
+ 	rwFree(this->uniformLocations);
+ 	rwFree(this->serialNums);
 diff --git a/src/gl/gl3skin.cpp b/src/gl/gl3skin.cpp
-index 6b69bbddd8c13b1e8a8abd85c02e4d3a8798b171..807299a0ca95b526dfebaf7701259809623b5ad6 100644
+index 6b69bbddd8c13b1e8a8abd85c02e4d3a8798b171..8aaf22cbd349e38e2eaf566777981a5586fe6d0f 100644
 --- a/src/gl/gl3skin.cpp
 +++ b/src/gl/gl3skin.cpp
-@@ -224,7 +224,7 @@ uploadSkinMatrices(Atomic *a)
+@@ -13,6 +13,9 @@
+ #include "../rwanim.h"
+ #include "../rwplugins.h"
+ 
++#if defined(__ANDROID__) && defined(__aarch64__) && defined(LIBRW_FORCE_GLES)
++#include "AndroidSkin.h"
++#endif
+ #include "rwgl3.h"
+ #include "rwgl3shader.h"
+ #include "rwgl3plg.h"
+@@ -224,7 +227,7 @@ uploadSkinMatrices(Atomic *a)
  
  		assert(skin->numBones == hier->numNodes);
  		if(hier->flags & HAnimHierarchy::LOCALSPACEMATRICES){
@@ -627,7 +783,7 @@ index 6b69bbddd8c13b1e8a8abd85c02e4d3a8798b171..807299a0ca95b526dfebaf7701259809
  				invMats[i].flags = 0;
  				Matrix::mult(m, &invMats[i], &hier->matrices[i]);
  				m++;
-@@ -232,7 +232,7 @@ uploadSkinMatrices(Atomic *a)
+@@ -232,7 +235,7 @@ uploadSkinMatrices(Atomic *a)
  		}else{
  			Matrix invAtmMat;
  			Matrix::invert(&invAtmMat, a->getFrame()->getLTM());
@@ -636,7 +792,7 @@ index 6b69bbddd8c13b1e8a8abd85c02e4d3a8798b171..807299a0ca95b526dfebaf7701259809
  				invMats[i].flags = 0;
  				Matrix::mult(&tmp, &hier->matrices[i], &invAtmMat);
  				Matrix::mult(m, &invMats[i], &tmp);
-@@ -240,12 +240,25 @@ uploadSkinMatrices(Atomic *a)
+@@ -240,12 +243,29 @@ uploadSkinMatrices(Atomic *a)
  			}
  		}
  	}else{
@@ -652,18 +808,22 @@ index 6b69bbddd8c13b1e8a8abd85c02e4d3a8798b171..807299a0ca95b526dfebaf7701259809
 +	static V4d rows[64*3];
 +	for(i = 0; i < skin->numBones && i < 64; i++){
 +		const Matrix &bone = ((Matrix*)skinMatrices)[i];
++#if defined(__ANDROID__) && defined(__aarch64__)
++		packAndroidBone(&rows[3*i], bone);
++#else
 +		rows[3*i+0] = { bone.right.x, bone.up.x, bone.at.x, bone.pos.x };
 +		rows[3*i+1] = { bone.right.y, bone.up.y, bone.at.y, bone.pos.y };
 +		rows[3*i+2] = { bone.right.z, bone.up.z, bone.at.z, bone.pos.z };
++#endif
 +	}
-+	setUniform(u_boneMatrices, rows);
++	setUniformArray(u_boneMatrices, rows, 3*i);
 +#else
  	setUniform(u_boneMatrices, skinMatrices);
 +#endif
  }
  
  void
-@@ -337,7 +350,11 @@ skinClose(void *o, int32, int32)
+@@ -337,7 +357,11 @@ skinClose(void *o, int32, int32)
  void
  initSkin(void)
  {
@@ -6710,3 +6870,33 @@ index 0000000..be2819a
 +}
 +
 +#endif
+diff --git a/src/gl/rwgl3shader.h b/src/gl/rwgl3shader.h
+index 890f12ba720764b02f789d13abfc2579541e8f35..76d8bd01e61276d986efa0664c62b460f8043d6e 100644
+--- a/src/gl/rwgl3shader.h
++++ b/src/gl/rwgl3shader.h
+@@ -21,7 +21,7 @@ struct Uniform
+ {
+ 	char *name;
+ 	UniformType type;
+-	//bool dirty;
++	int32 count; // live prefix of the registered array
+ 	uint32 serialNum;
+ 	int32 num;
+ 	void *data;
+@@ -42,6 +42,7 @@ int32 registerBlock(const char *name);
+ int32 findBlock(const char *name);
+ 
+ void setUniform(int32 id, void *data);
++void setUniformArray(int32 id, void *data, int32 count);
+ void flushUniforms(void);
+ 
+ extern UniformRegistry uniformRegistry;
+@@ -52,7 +53,7 @@ struct Shader
+ 	// same number of elements as UniformRegistry::numUniforms
+ 	GLint *uniformLocations;
+ 	uint32 *serialNums;
+-	int32 numUniforms;	// just to be sure!
++	uint64 activeUniforms; // excludes inactive locations and manually managed uniforms
+ 
+ 	static Shader *create(const char **vsrc, const char **fsrc);
+ //	static Shader *fromFiles(const char *vs, const char *fs);

@@ -17,6 +17,7 @@ Each game creates `userfiles` inside the folder selected in the launcher. The fi
 
 - Use **re3:SA** to launch the [sa_modern](https://github.com/Almamu/sa_modern) port on OpenGL ES. Video intros, custom music and Vulkan are unavailable in this build. In-engine cutscenes work.
 - Choose **Display → Screen** in the game to change resolution and frame limit. For better performance on the Retroid Pocket Duo, try **Display → Graphics → Smooth Gradients → Off**. This may make colour bands more visible.
+- New Android SA profiles use **Display → HUD → HUD Aspect → Widescreen** and **HUD Scale → 80%**. The radar and player stats sit near the screen edges. Weapon icons keep their proportions and subtitle size stays independent. Existing profiles keep their settings. Choose those values to enable the new layout, or **4:3** and **100%** for the classic layout.
 - **Joypad** is the Android default. If the right stick does not turn the on-foot camera, select **Controller → Controller Setup → Configuration → Joypad**.
 - SA keeps settings and cache in private app storage. The separate SA Test app has its own private storage. Transfer any private test saves into `GTASA/userfiles` before uninstalling that app. Keep a backup and avoid overwriting existing slots.
 

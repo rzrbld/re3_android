@@ -75,6 +75,7 @@ add_subdirectory("${RE3_ROOT}/vendor/librw" librw)
 target_link_libraries(librw PRIVATE ${log-lib} ${CMAKE_DL_LIBS})
 # One VAO per model instead of ~20 attribute calls per draw; GLES 3 core.
 target_compile_definitions(librw PUBLIC RW_GL_USE_VAOS)
+target_include_directories(librw PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # Keep the uniform-buffer path opt-in until relaunch and extended gameplay
 # validation passes; the ordinary uniform path is the recovery default.
 
@@ -82,6 +83,7 @@ target_compile_definitions(librw PUBLIC RW_GL_USE_VAOS)
 # Each engine's src/CMakeLists.txt is driven by EXECUTABLE and PROJECT, which
 # the upstream top-level files set. On Android the targets are shared
 # libraries whose SDL_main is found by the SDL Java activity.
+option(RE3_ANDROID_PROFILE "Collect thread, frame and streaming diagnostics in the title directory" OFF)
 function(re3_add_engine ROOT EXEC NAME)
     set(EXECUTABLE "${EXEC}")
     set(PROJECT "${NAME}")
@@ -96,6 +98,9 @@ function(re3_add_engine ROOT EXEC NAME)
         endfunction()
     endif()
     add_subdirectory("${ROOT}/src" "${EXEC}")
+    if(RE3_ANDROID_PROFILE)
+        target_compile_definitions(${EXEC} PRIVATE RE3_ANDROID_PROFILE)
+    endif()
     target_sources(${EXEC} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SecondaryMap.cpp")
     # The engine's own shaders must fit the same GLES uniform budget as librw's.
     if(NOT EXECUTABLE MATCHES "_vk$")
@@ -240,5 +245,6 @@ else()
     set(GTASA_PORT_ARCH x86_64)
 endif()
 add_subdirectory("${SA_ROOT}/port/linux" sa)
+target_include_directories(gtasa_renderer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_sources(gta_sa PRIVATE SecondaryMap.cpp)
 target_include_directories(gtasa_platform PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

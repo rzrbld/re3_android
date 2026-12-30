@@ -708,3 +708,513 @@ index 0d22aa9..da41a62 100644
      sprintf(ErrorString, "");
      memcpy(GxtErrorString, ErrorString, sizeof(GxtErrorString));
      return GxtErrorString;
+diff --git a/port/linux/renderer/glue/smooth_glsl.h b/port/linux/renderer/glue/smooth_glsl.h
+index f11d72627f768860d76fa2e08811c5180781c913..c7bb27727f65aa61c4112552afc9184c60b7c0ff 100644
+--- a/port/linux/renderer/glue/smooth_glsl.h
++++ b/port/linux/renderer/glue/smooth_glsl.h
+@@ -11,7 +11,36 @@
+ // window position, and gives what's written.
+ #pragma once
+ 
+-#define PORT_SMOOTH_GLSL \
++#if defined(__ANDROID__)
++// Each channel has one row. A nearest fetch returns both 16-bit endpoints
++// of one interval. Keep the same interpolation and noise as the PC shader.
++static inline void PackSmoothTable(unsigned char *dst, const unsigned char *src)
++{
++    for (int c = 0; c < 3; ++c) {
++        for (int i = 0; i < 256; ++i) {
++            int a = 4 * i + c, b = i == 255 ? a : a + 4;
++            *dst++ = src[a];
++            *dst++ = src[1024 + a];
++            *dst++ = src[b];
++            *dst++ = src[1024 + b];
++        }
++    }
++}
++
++#define PORT_RAMP_GLSL \
++    "float PortRampChannel(float x, float row)\n" \
++    "{\n" \
++    "    vec4 pair = floor(TABLE_TEX(vec2((floor(x) + 0.5) / 256.0, row)) * 255.0 + 0.5);\n" \
++    "    vec2 values = (pair.xz * 256.0 + pair.yw) / 65535.0;\n" \
++    "    return mix(values.x, values.y, fract(x));\n" \
++    "}\n" \
++    "vec3 PortRamp(vec3 c)\n" \
++    "{\n" \
++    "    vec3 x = clamp(c, 0.0, 1.0) * 255.0;\n" \
++    "    return vec3(PortRampChannel(x.r, 1.0/6.0), PortRampChannel(x.g, 0.5), PortRampChannel(x.b, 5.0/6.0));\n" \
++    "}\n"
++#else
++#define PORT_RAMP_GLSL \
+     "vec3 PortRampEntry(float i)\n" \
+     "{\n" \
+     "    float u = (i + 0.5) / 256.0;\n" \
+@@ -30,7 +59,10 @@
+     "    r.g = mix(PortRampEntry(i.g).g, PortRampEntry(j.g).g, f.g);\n" \
+     "    r.b = mix(PortRampEntry(i.b).b, PortRampEntry(j.b).b, f.b);\n" \
+     "    return r;\n" \
+-    "}\n" \
++    "}\n"
++#endif
++
++#define PORT_SMOOTH_GLSL PORT_RAMP_GLSL \
+     "float PortDitherNoise(vec2 p)\n" \
+     "{\n" \
+     "    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));\n" \
+diff --git a/port/linux/renderer/glue/rwmbr_gl.cpp b/port/linux/renderer/glue/rwmbr_gl.cpp
+index 4300566c9840a8082d72e67f97c6fa51f8827d49..d7000fe851395e139bf8d48af28113ec10178ad3 100644
+--- a/port/linux/renderer/glue/rwmbr_gl.cpp
++++ b/port/linux/renderer/glue/rwmbr_gl.cpp
+@@ -34,6 +34,7 @@ namespace {
+ 
+ int backWidth = 640, backHeight = 480;
+ GLuint backFramebuffer, backColour, backDepth;
++GLuint backTexture;  // Android single-sample colour attachment, zero on the renderbuffer path
+ // GL's calling convention: stdcall on Windows (the clang-built Windows exe, #4688)
+ PFNGLBLITFRAMEBUFFERPROC blitFramebuffer;
+ bool checkedBlit;
+@@ -158,17 +159,47 @@ GLenum BackColourFormat() { return highPrecision ? GL_RGBA16_EXT : GL_RGBA8_OES;
+ // the storage of the back buffer's renderbuffers at its size, samples of them (1: not multisampled)
+ void BackBufferStorage(int samples)
+ {
+-    glBindRenderbuffer(GL_RENDERBUFFER, backColour);
+-    if (samples > 1)
+-        renderbufferStorageMultisample(GL_RENDERBUFFER, samples, BackColourFormat(), backWidth, backHeight);
+-    else
+-        glRenderbufferStorage(GL_RENDERBUFFER, BackColourFormat(), backWidth, backHeight);
+     glBindRenderbuffer(GL_RENDERBUFFER, backDepth);
+     if (samples > 1)
+         renderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8_OES, backWidth, backHeight);
+     else
+         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, backWidth, backHeight);
+     backSamples = samples;
++    glBindFramebuffer(GL_FRAMEBUFFER, backFramebuffer);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, backDepth);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, backDepth);
++#ifdef __ANDROID__
++    // Render straight into the swap shader's input instead of copying the
++    // entire framebuffer each frame. Keep the resolve path for MSAA.
++    if (backTexture) {
++        glDeleteTextures(1, &backTexture);
++        backTexture = 0;
++    }
++    if (samples == 1) {
++        GLint savedTexture;
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
++        glGenTextures(1, &backTexture);
++        glBindTexture(GL_TEXTURE_2D, backTexture);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glTexImage2D(GL_TEXTURE_2D, 0, BackColourFormat(), backWidth, backHeight, 0, GL_RGBA,
++                     highPrecision ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, NULL);
++        glBindTexture(GL_TEXTURE_2D, savedTexture);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, backTexture, 0);
++        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
++            return;
++        glDeleteTextures(1, &backTexture);
++        backTexture = 0;
++    }
++#endif
++    glBindRenderbuffer(GL_RENDERBUFFER, backColour);
++    if (samples > 1)
++        renderbufferStorageMultisample(GL_RENDERBUFFER, samples, BackColourFormat(), backWidth, backHeight);
++    else
++        glRenderbufferStorage(GL_RENDERBUFFER, BackColourFormat(), backWidth, backHeight);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, backColour);
+ }
+ 
+ // a multisampled back buffer's resolve: a single-sampled colour of its size, false if it can't be made
+@@ -209,10 +240,6 @@ void SizeBackBuffer()
+         samples = 1;
+     }
+     BackBufferStorage(samples);
+-    glBindFramebuffer(GL_FRAMEBUFFER, backFramebuffer);
+-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, backColour);
+-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, backDepth);
+-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, backDepth);
+     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+     if (status != GL_FRAMEBUFFER_COMPLETE && samples > 1) {
+         fprintf(stderr, "renderer: the back buffer with %d samples is incomplete (0x%x): no antialiasing\n", samples,
+@@ -560,12 +587,18 @@ void UpdateRampTable()
+         }
+         unsigned version16 = 0;
+         unsigned char texels[256 * 2 * 4];
+-        if (program && (version16 = PortRendererGetGammaRamp16(texels)) != smoothTableVersion) {
++        if (program && version != smoothTableVersion && (version16 = PortRendererGetGammaRamp16(texels)) != smoothTableVersion) {
+             if (!smoothTable)
+                 glGenTextures(1, &smoothTable);
+             smoothTableVersion = version16;
+             glBindTexture(GL_TEXTURE_2D, smoothTable);
++#ifdef __ANDROID__
++            unsigned char packed[256 * 3 * 4];
++            PackSmoothTable(packed, texels);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, packed);
++#else
+             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);  // 1024-byte rows
++#endif
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+@@ -611,29 +644,31 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum
+     glGetIntegerv(GL_CURRENT_PROGRAM, &savedProgram);
+     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &savedBuffer);
+ 
+-    // the back buffer into a texture of its size
+-    glBindTexture(GL_TEXTURE_2D, rampScene);
+-    if (rampSceneWidth != backWidth || rampSceneHeight != backHeight || rampSceneHigh != highPrecision) {
+-        rampSceneWidth = backWidth;
+-        rampSceneHeight = backHeight;
+-        rampSceneHigh = highPrecision;
+-        if (highPrecision)  // Smooth Gradients' (#5614)
+-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16_EXT, backWidth, backHeight, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
+-        else
+-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, backWidth, backHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-        glBindFramebuffer(GL_FRAMEBUFFER, rampFramebuffer);
+-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rampScene, 0);
++    const GLuint scene = backTexture ? backTexture : rampScene;
++    glBindTexture(GL_TEXTURE_2D, scene);
++    if (!backTexture) {
++        if (rampSceneWidth != backWidth || rampSceneHeight != backHeight || rampSceneHigh != highPrecision) {
++            rampSceneWidth = backWidth;
++            rampSceneHeight = backHeight;
++            rampSceneHigh = highPrecision;
++            if (highPrecision)  // Smooth Gradients' (#5614)
++                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16_EXT, backWidth, backHeight, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
++            else
++                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, backWidth, backHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++            glBindFramebuffer(GL_FRAMEBUFFER, rampFramebuffer);
++            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rampScene, 0);
++        }
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rampFramebuffer);
++        blitFramebuffer(0, 0, backWidth, backHeight, 0, 0, backWidth, backHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+     }
+     // FXAA's taps are bilinear
+     if (fxaaOn)
+         filter = GL_LINEAR;
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+-    glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rampFramebuffer);
+-    blitFramebuffer(0, 0, backWidth, backHeight, 0, 0, backWidth, backHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+ 
+     // drawn into the window's rectangle, with nothing of the render queue's state in the way
+     GLboolean blend = glIsEnabled(GL_BLEND), depth = glIsEnabled(GL_DEPTH_TEST), cull = glIsEnabled(GL_CULL_FACE),
+@@ -678,7 +713,7 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum
+     glActiveTexture(GL_TEXTURE1);
+     glBindTexture(GL_TEXTURE_2D, smoothPass ? smoothTable : rampTable);
+     glActiveTexture(GL_TEXTURE0);
+-    glBindTexture(GL_TEXTURE_2D, rampScene);
++    glBindTexture(GL_TEXTURE_2D, scene);
+     glBindBuffer(GL_ARRAY_BUFFER, rampBuffer);
+     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+     glEnableVertexAttribArray(0);
+diff --git a/port/linux/renderer/RWMBR/SDK/plugin/skin2/mbr/skinmbr.cpp b/port/linux/renderer/RWMBR/SDK/plugin/skin2/mbr/skinmbr.cpp
+index 31a4d61862112041cf8224e895445e7d6f1f0e47..8edba90915c8afdd17141a7b8a774b7436f2e344 100644
+--- a/port/linux/renderer/RWMBR/SDK/plugin/skin2/mbr/skinmbr.cpp
++++ b/port/linux/renderer/RWMBR/SDK/plugin/skin2/mbr/skinmbr.cpp
+@@ -1,3 +1,6 @@
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include "AndroidSkin.h"
++#endif
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -343,6 +346,9 @@ static void SetBones(const RpHAnimHierarchy *hierarchy, const RwMatrix *matrixAr
+ 
+         for (i = 0; i < hierarchy->numNodes; i++)
+         {
++#if defined(__ANDROID__) && defined(__aarch64__)
++            packAndroidBone(staticMatrices[i], matrixArray[i]);
++#else
+             staticMatrices[i][0] = matrixArray[i].right.x;
+             staticMatrices[i][1] = matrixArray[i].up.x;
+             staticMatrices[i][2] = matrixArray[i].at.x;
+@@ -355,6 +361,7 @@ static void SetBones(const RpHAnimHierarchy *hierarchy, const RwMatrix *matrixAr
+             staticMatrices[i][9] = matrixArray[i].up.z;
+             staticMatrices[i][10] = matrixArray[i].at.z;
+             staticMatrices[i][11] = matrixArray[i].pos.z;
++#endif
+         }
+     }
+ 
+diff --git a/src/Game/Core/UserSettings.cpp b/src/Game/Core/UserSettings.cpp
+index 29c400c1e005812ce3f8069efc7e40353e8fc331..33c7ca71f09342a488fe942bbd730bc1e57ecefb 100644
+--- a/src/Game/Core/UserSettings.cpp
++++ b/src/Game/Core/UserSettings.cpp
+@@ -311,8 +311,8 @@ const UserSettingsKey UserSettingsKeys[] = {
+     {"Display", "RadarMode", "0 the map and blips, 1 the blips only, 2 off"},
+     {"Display", "MapLegend", "0 or 1"},
+     {"Display", "Widescreen", "PC's Widescreen row: kept, not used (the game is always widescreen)"},
+-    {"Display", "HudAspect", "0 the HUD in a 4:3 box in the middle (the default), 1 at the screen's edges (Widescreen)"},
+-    {"Display", "HudScale", "The HUD's size in percent, 50 to 150 (100 the default); not the menus"},
++    {"Display", "HudAspect", "0 the HUD in a 4:3 box in the middle, 1 at the screen's edges (Widescreen)"},
++    {"Display", "HudScale", "The HUD's size in percent, 50 to 150; not the menus"},
+     {"Display", "SubtitleSize", "The subtitles' size in percent, 50 to 200 (100 the default)"},
+     {"Display", "SubtitleColour", "0 white (the default), 1 yellow, 2 cyan, 3 green, 4 orange, 5 pink"},
+     {"Display", "SubtitleBackground", "0 none (the default), 1 black, 2 grey, 3 dark blue"},
+@@ -1147,8 +1147,8 @@ const NamedKey NamedKeys[] = {
+     {"SmoothGradients", "Display", "SmoothGradients", false, NamedKey::BOOL, 0, 1, "1"},
+     {"DrawDistanceToFog", "Display", "DrawDistanceToFog", false, NamedKey::BOOL, 0, 1, "1"},  // #5729
+     {"MenuStyle", "Display", "MenuStyle", false, NamedKey::BOOL, 0, 1, "1"},  // #5680
+-    {"HudAspect", "Display", "HudAspect", false, NamedKey::BOOL, 0, 1, "0"},  // Display's HUD page
+-    {"HudScale", "Display", "HudScale", false, NamedKey::NUMBER, 50, 150, "100"},
++    {"HudAspect", "Display", "HudAspect", false, NamedKey::BOOL, 0, 1, SA_INI_LITERAL(SA_DEFAULT_HUD_ASPECT)},  // Display's HUD page
++    {"HudScale", "Display", "HudScale", false, NamedKey::NUMBER, 50, 150, SA_INI_LITERAL(SA_DEFAULT_HUD_SCALE)},
+     {"SubtitleSize", "Display", "SubtitleSize", false, NamedKey::NUMBER, 50, 200, "100"},
+     {"SubtitleColour", "Display", "SubtitleColour", false, NamedKey::NUMBER, 0, 5, "0"},
+     {"SubtitleBackground", "Display", "SubtitleBackground", false, NamedKey::NUMBER, 0, 3, "0"},
+diff --git a/src/Game/Core/UserSettings.h b/src/Game/Core/UserSettings.h
+index 04cd67cbafab77ccfce07e4dc59882c6f0700876..41ef76c24c2b096c228a0776dc0b46b72d39583f 100644
+--- a/src/Game/Core/UserSettings.h
++++ b/src/Game/Core/UserSettings.h
+@@ -15,6 +15,17 @@
+ #include <string>
+ #include <vector>
+ 
++// The ini defaults, missing-key fallback and HUD menu reset share one profile.
++#ifdef __ANDROID__
++#define SA_DEFAULT_HUD_ASPECT 1
++#define SA_DEFAULT_HUD_SCALE 80
++#else
++#define SA_DEFAULT_HUD_ASPECT 0
++#define SA_DEFAULT_HUD_SCALE 100
++#endif
++#define SA_INI_LITERAL_(value) #value
++#define SA_INI_LITERAL(value) SA_INI_LITERAL_(value)
++
+ // ---- the text file: sections of "key=value" lines, kept as they were read ----
+ 
+ // An ini file's lines as they are: comments, blank lines, lines that aren't settings and keys this build doesn't know
+diff --git a/src/Game/FrontEnd/Frontend_PC.cpp b/src/Game/FrontEnd/Frontend_PC.cpp
+index b60bd9c7b6a97c3bfd4292f95b8ce35d1d63f26d..2371e3edbd3f9043595a81bdb5cb0908a32cd682 100644
+--- a/src/Game/FrontEnd/Frontend_PC.cpp
++++ b/src/Game/FrontEnd/Frontend_PC.cpp
+@@ -807,9 +807,9 @@ static void SetSmoothGradients(bool8 on)
+     WriteRegistryString("SmoothGradients", on ? "1" : "0");
+ }
+ 
+-// Display's HUD page (the user's request, 2026-12-14): HUD Aspect, 4:3 (0, the default: the HUD in the 4:3 box in the
++// Display's HUD page (the user's request, 2026-12-14): HUD Aspect, 4:3 (0: the HUD in the 4:3 box in the
+ // middle, #5554) or Widescreen (1: each element at the screen's own edge, at its 4:3 shape), and HUD Scale, 50% to
+-// 150% in steps of 10 (100 the default), around each element's anchor (CSprite2d::SetHudAnchor, which reads them every
++// 150% in steps of 10, around each element's anchor (CSprite2d::SetHudAnchor, which reads them every
+ // frame, so a change shows at once). Kept in sa.ini, [Display] HudAspect and HudScale; a sa.ini without them gets the
+ // defaults written, so the choice is there to find. A scale off the steps (sa.ini's own) is kept, clamped to 50-150
+ #define HUD_SCALE_LOWEST 50
+@@ -827,11 +827,12 @@ bool8 GetHudWidescreen()
+     if (ChosenHudAspect < 0)
+     {
+         int32 value;
+-        ChosenHudAspect = 0;
+         if (!ReadRegistryNumber("HudAspect", &value))
+-            WriteRegistryString("HudAspect", "0");
+-        else if (value == 1)
+-            ChosenHudAspect = 1;
++        {
++            value = SA_DEFAULT_HUD_ASPECT;
++            WriteRegistryString("HudAspect", SA_INI_LITERAL(SA_DEFAULT_HUD_ASPECT));
++        }
++        ChosenHudAspect = value == 1;
+     }
+     return ChosenHudAspect != 0;
+ }
+@@ -847,11 +848,12 @@ int32 GetHudScalePercent()
+     if (ChosenHudScale < 0)
+     {
+         int32 value;
+-        ChosenHudScale = 100;
+         if (!ReadRegistryNumber("HudScale", &value))
+-            WriteRegistryString("HudScale", "100");
+-        else
+-            ChosenHudScale = (int16)ClampHudScale(value);
++        {
++            value = SA_DEFAULT_HUD_SCALE;
++            WriteRegistryString("HudScale", SA_INI_LITERAL(SA_DEFAULT_HUD_SCALE));
++        }
++        ChosenHudScale = (int16)ClampHudScale(value);
+     }
+     return ChosenHudScale;
+ }
+@@ -1072,8 +1074,8 @@ void CMenuManager::SetDisplayPageDefaults(int8 Screen)
+         m_PrefsShowLegend = false;
+         for (int32 i = 0; i < NUM_MAP_LEGEND_GROUPS; i++)
+             m_field45[i] = true;
+-        SetHudWidescreen(false);
+-        SetHudScalePercent(100);
++        SetHudWidescreen(SA_DEFAULT_HUD_ASPECT);
++        SetHudScalePercent(SA_DEFAULT_HUD_SCALE);
+         break;
+     }
+ }
+diff --git a/src/Game/FrontEnd/Radar.h b/src/Game/FrontEnd/Radar.h
+index 6d17ec209745028e87d5493a473cc96ed1533927..aa6c748eff66acbd92cecc82bb6f7e9740283610 100644
+--- a/src/Game/FrontEnd/Radar.h
++++ b/src/Game/FrontEnd/Radar.h
+@@ -21,8 +21,15 @@
+ // as a distance up from the screen's bottom, and its size. Real names unknown: Android's radar is the touch widget's
+ #define RADAR_LEFT 40.0f  // real name unknown
+ #define RADAR_TOP_FROM_BOTTOM 104.0f  // real name unknown
++// The tile transform, mask, blips and disc must all use the same logical dimensions.
++#ifdef __ANDROID__
++bool8 GetHudWidescreen();
++#define RADAR_WIDTH (GetHudWidescreen() ? 85.5f : 94.0f)
++#define RADAR_HEIGHT (GetHudWidescreen() ? 78.0f : 76.0f)
++#else
+ #define RADAR_WIDTH 94.0f  // real name unknown
+ #define RADAR_HEIGHT 76.0f  // real name unknown
++#endif
+ 
+ // CRadar::m_radarRange, in world units: on foot, zooming out with the vehicle's speed (or a plane's height / 200) from
+ // RADAR_ZOOM_OUT_START to RADAR_ZOOM_OUT_END, and the frontend map's. Real names unknown: Android has the literals
+diff --git a/src/Game/FrontEnd/hud.cpp b/src/Game/FrontEnd/hud.cpp
+index 97a0cb7e28292667bda1eec3d835e8a9f22a963d..54e2f526564701233174a1baf957cf41b028e2e7 100644
+--- a/src/Game/FrontEnd/hud.cpp
++++ b/src/Game/FrontEnd/hud.cpp
+@@ -149,8 +149,61 @@ Int16 TimerFlashTimer;
+ float textBoxWidth = HUD_HELP_BOX_WIDTH;
+ float textBoxYOffset = HUD_HELP_BOX_Y_OFFSET;
+ 
++#ifdef __ANDROID__
++// One filtered ring instead of four mirrored low-resolution quarters. The inner
++// edge overlaps the polygonal map mask so there are no gaps between its chords.
++static CSprite2d wideRadarDisc;
++
++static RwTexture *MakeRadarDisc()
++{
++    const int size = 256;
++    RwImage *image = RwImageCreate(size, size, 32);
++    if (!image)
++        return NULL;
++    if (!RwImageAllocatePixels(image))
++    {
++        RwImageDestroy(image);
++        return NULL;
++    }
++
++    for (int y = 0; y < size; ++y)
++    {
++        uint8 *pixel = image->cpPixels + y * image->stride;
++        for (int x = 0; x < size; ++x, pixel += 4)
++        {
++            const float dx = x + 0.5f - size / 2;
++            const float dy = y + 0.5f - size / 2;
++            const float radius = CMaths::Sqrt(dx * dx + dy * dy);
++            const float coverage = CMaths::Min(radius - 112.0f, 127.0f - radius);
++            pixel[0] = pixel[1] = pixel[2] = 255;
++            pixel[3] = (uint8)(255.0f * CMaths::Max(0.0f, CMaths::Min(1.0f, coverage)));
++        }
++    }
++
++    int32 w, h, depth, format;
++    RwRaster *raster = NULL;
++    if (RwImageFindRasterFormat(image, rwRASTERTYPETEXTURE, &w, &h, &depth, &format))
++        raster = RwRasterCreate(w, h, depth, format);
++    RwTexture *texture = NULL;
++    if (raster && RwRasterSetFromImage(raster, image))
++        texture = RwTextureCreate(raster);
++    RwImageDestroy(image);
++    if (texture)
++    {
++        RwTextureSetFilterMode(texture, rwFILTERLINEAR);
++        RwTextureSetAddressing(texture, rwTEXTUREADDRESSCLAMP);
++    }
++    else if (raster)
++        RwRasterDestroy(raster);
++    return texture;
++}
++#endif
++
+ void CHud::Shutdown()
+ {
++#ifdef __ANDROID__
++    wideRadarDisc.Delete();
++#endif
+     int32 hudTxdId;
+     int32 i;
+ 
+@@ -163,6 +216,10 @@ void CHud::Shutdown()
+ 
+ void CHud::ReInitialise()
+ {
++#ifdef __ANDROID__
++    if (!wideRadarDisc.mpTexture)
++        wideRadarDisc.mpTexture = MakeRadarDisc();
++#endif
+     Int32 Counter;
+ 
+     m_Wants_To_Draw_Hud = true;
+@@ -812,6 +869,18 @@ void CHud::DrawRadar()
+                 CRGBA(200, 200, 200, 200));
+         }
+ 
++#ifdef __ANDROID__
++        if (GetHudWidescreen() && wideRadarDisc.mpTexture)
++        {
++            wideRadarDisc.Draw(CRect(SCALE_HUD_X(RADAR_LEFT - HUD_RADAR_DISC_BORDER),
++                                     HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) - SCALE_HUD_Y(HUD_RADAR_DISC_BORDER),
++                                     SCALE_HUD_X(RADAR_LEFT + RADAR_WIDTH + HUD_RADAR_DISC_BORDER),
++                                     HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_HUD_Y(RADAR_HEIGHT + HUD_RADAR_DISC_BORDER)),
++                               CRGBA(0, 0, 0, 255));
++            CRadar::DrawBlips();
++            return;
++        }
++#endif
+         // the disc round the radar, a quarter at a time
+         // Accepted as the original's (PC-only, class B and P1, #3296, maintainer 2026-11-20; was FAKEMATCH #2776).
+         // The brackets round the half sizes and the first and third quarters' lefts are invented.
+@@ -1576,7 +1645,12 @@ void CHud::DrawSubtitles()
+             CRGBA(110, 225, 100, 255), CRGBA(245, 160, 50, 255),  CRGBA(245, 140, 200, 255),
+         };
+         CFont::SetColor(SubtitleColours[GetSubtitleSetting(SUBTITLE_SETTING_COLOUR)]);
+-        CFont::SetDropShadowPosition(2);
++#ifdef __ANDROID__
++        if (GetHudWidescreen())
++            CFont::SetEdge(2);
++        else
++#endif
++            CFont::SetDropShadowPosition(2);
+         CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+         // Subtitle Size: CHud::Draw's anchor draws them at it; the text wraps to the room it has at that size
+         const float subtitleScale = GetSubtitleSetting(SUBTITLE_SETTING_SIZE) / 100.0f;
+@@ -2110,6 +2184,13 @@ void CHud::DrawWeaponIcon(CPed *pPed, Int32 x, Int32 y, float fAlpha)
+ {
+     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+ 
++    const float width = SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH);
++    float height = SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT);
++#ifdef __ANDROID__
++    // Compensate for the HUD transform before drawing either the weapon or the fist.
++    if (GetHudWidescreen())
++        height = CSprite2d::SquareHeight(width);
++#endif
+     CWeaponInfo *pWeaponInfo = CWeaponInfo::GetWeaponInfo(pPed->GetWeapon()->GetWeaponType(), WEAPONSKILL_STD);
+ 
+     if (pWeaponInfo->m_modelId > 0)
+@@ -2127,8 +2208,8 @@ void CHud::DrawWeaponIcon(CPed *pPed, Int32 x, Int32 y, float fAlpha)
+                 RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+                 RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(pTexture));
+ 
+-                CSprite::RenderOneXLUSprite(x + SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f, y + SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT) * 0.5f, 1.0f,
+-                                            SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f, SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT) * 0.5f, 255, 255, 255, 255, 1.0f, 255, 0,
++                CSprite::RenderOneXLUSprite(x + width * 0.5f, y + height * 0.5f, 1.0f,
++                                            width * 0.5f, height * 0.5f, 255, 255, 255, 255, 1.0f, 255, 0,
+                                             0);
+ 
+                 RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+@@ -2137,7 +2218,7 @@ void CHud::DrawWeaponIcon(CPed *pPed, Int32 x, Int32 y, float fAlpha)
+     }
+     else
+     {
+-        Sprites[HUD_FIST].Draw(CRect(x, y, x + SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH), y + SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT)), CRGBA(255, 255, 255, fAlpha));
++        Sprites[HUD_FIST].Draw(CRect(x, y, x + width, y + height), CRGBA(255, 255, 255, fAlpha));
+     }
+ }
+ 
